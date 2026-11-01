@@ -448,6 +448,27 @@ fn test_confirming_quit_modal() {
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| yute::ui::draw(f, &mut app)).unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>();
+    assert!(text.contains("Quit yute?"));
+    assert!(text.contains("[y] Yes"));
+    assert!(text.contains("[n] No"));
+
+    app.download_active = true;
+    terminal.draw(|f| yute::ui::draw(f, &mut app)).unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>();
+    assert!(text.contains("download is active"));
 }
 
 #[test]

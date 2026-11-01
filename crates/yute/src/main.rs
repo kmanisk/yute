@@ -916,16 +916,26 @@ async fn handle_key_event(
         return;
     }
 
-    // If confirmation modal is open
+    // Quit confirmation is shared by Home q and active-work :q/Ctrl-C.
     if app.confirming_quit {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
-                app.player.stop();
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
                 app.should_quit = true;
             }
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                app.confirming_quit = false;
+            KeyCode::Enter if app.quit_confirm_yes => {
+                app.should_quit = true;
             }
+            KeyCode::Enter
+            | KeyCode::Char('n')
+            | KeyCode::Char('N')
+            | KeyCode::Esc
+            | KeyCode::Char('q') => {
+                app.confirming_quit = false;
+                app.quit_confirm_yes = false;
+            }
+            KeyCode::Left | KeyCode::Char('h') => app.quit_confirm_yes = true,
+            KeyCode::Right | KeyCode::Char('l') => app.quit_confirm_yes = false,
+            KeyCode::Tab | KeyCode::BackTab => app.quit_confirm_yes = !app.quit_confirm_yes,
             _ => {}
         }
         return;
@@ -1043,6 +1053,20 @@ async fn handle_key_event(
             }
             return;
         }
+    }
+
+    if app.screen == Screen::Home
+        && key.code == KeyCode::Char('q')
+        && key.modifiers.is_empty()
+        && matches!(app.focus, Focus::Content | Focus::Sidebar | Focus::Chips)
+    {
+        if app.config.ui.confirm_quit {
+            app.confirming_quit = true;
+            app.quit_confirm_yes = false;
+        } else {
+            app.should_quit = true;
+        }
+        return;
     }
 
     app.which_key = false;
@@ -2648,6 +2672,7 @@ fn mutation_error_message(error: &anyhow::Error) -> String {
 fn request_quit(app: &mut App) {
     if app.player.is_alive() || app.download_active {
         app.confirming_quit = true;
+        app.quit_confirm_yes = false;
     } else {
         app.should_quit = true;
     }
@@ -6986,11 +7011,99 @@ mod feed_ui_tests {
             &mut app,
             &mut keys,
             KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert!(!app.should_quit);
+        assert!(app.confirming_quit);
+        assert!(!app.quit_confirm_yes);
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            tx,
+        )
+        .await;
+        assert!(!app.confirming_quit);
+    }
+
+    #[tokio::test]
+    async fn home_q_confirms_from_content_sidebar_and_chips_with_no_default() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        for focus in [Focus::Content, Focus::Sidebar, Focus::Chips] {
+            let (mut app, _) = app_and_cards();
+            app.screen = Screen::Home;
+            app.focus = focus;
+            let (tx, _) = channel(8);
+            let mut keys = KeymapState::new();
+            handle_key_event(
+                &mut app,
+                &mut keys,
+                KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+                tx.clone(),
+            )
+            .await;
+            assert!(app.confirming_quit, "{focus:?}");
+            assert!(!app.quit_confirm_yes, "No must be selected by default");
+            handle_key_event(
+                &mut app,
+                &mut keys,
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                tx.clone(),
+            )
+            .await;
+            assert!(!app.confirming_quit);
+            assert!(!app.should_quit);
+            handle_key_event(
+                &mut app,
+                &mut keys,
+                KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+                tx.clone(),
+            )
+            .await;
+            handle_key_event(
+                &mut app,
+                &mut keys,
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+                tx,
+            )
+            .await;
+            assert!(app.should_quit);
+        }
+    }
+
+    #[tokio::test]
+    async fn home_q_setting_can_disable_confirmation_but_other_routes_stay_unbound() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let (mut app, _) = app_and_cards();
+        app.config.ui.confirm_quit = false;
+        app.screen = Screen::Home;
+        app.focus = Focus::Content;
+        let (tx, _) = channel(8);
+        let mut keys = KeymapState::new();
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert!(app.should_quit);
+
+        let (mut app, _) = app_and_cards();
+        app.screen = Screen::Settings;
+        app.focus = Focus::Content;
+        let mut keys = KeymapState::new();
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
             tx,
         )
         .await;
         assert!(!app.should_quit);
         assert!(!app.confirming_quit);
+        assert_eq!(app.screen, Screen::Settings);
     }
 
     #[tokio::test]

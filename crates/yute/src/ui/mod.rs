@@ -409,71 +409,98 @@ fn render_members_modal(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn render_quit_confirmation(f: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    use ratatui::layout::{Alignment, Constraint, Direction, Layout};
+fn quit_modal_rect(app: &App, area: Rect) -> Rect {
+    let warning_rows = u16::from(app.player.is_alive()) + u16::from(app.download_active);
+    let width = 54.min(area.width.saturating_sub(4));
+    let height = (7 + warning_rows).min(area.height.saturating_sub(2));
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+fn logout_modal_rect(area: Rect) -> Rect {
+    let width = 44.min(area.width.saturating_sub(4));
+    let height = 7.min(area.height.saturating_sub(2));
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+fn render_quit_confirmation(f: &mut Frame, app: &App, area: Rect) {
+    use ratatui::layout::Alignment;
     use ratatui::style::{Modifier, Style};
     use ratatui::text::{Line, Span};
-    use ratatui::widgets::{Block, Borders, Paragraph};
+    use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-    let dialog_w = 44.min(area.width.saturating_sub(4));
-    let dialog_h = 7.min(area.height.saturating_sub(2));
-
-    let vert = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length((area.height.saturating_sub(dialog_h)) / 2),
-            Constraint::Length(dialog_h),
-            Constraint::Min(0),
-        ])
-        .split(area);
-
-    let horiz = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length((area.width.saturating_sub(dialog_w)) / 2),
-            Constraint::Length(dialog_w),
-            Constraint::Min(0),
-        ])
-        .split(vert[1]);
-
-    let card_area = horiz[1];
-    f.render_widget(ratatui::widgets::Clear, card_area);
-
+    let rect = if app.confirming_logout {
+        logout_modal_rect(area)
+    } else {
+        quit_modal_rect(app, area)
+    };
+    f.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Plain)
         .border_style(app.theme.style("accent"))
         .title(if app.confirming_logout {
             " Sign out "
         } else {
-            " Quit yute "
+            " Quit yute? "
         })
         .style(Style::default().bg(app.theme.surface));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
 
-    let inner = block.inner(card_area);
-    f.render_widget(block, card_area);
-
-    let lines = vec![
+    let mut lines = vec![
         Line::from(""),
         Line::from(vec![Span::styled(
             "Are you sure you want to quit?",
             app.theme.style("text").add_modifier(Modifier::BOLD),
         )]),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                "[y] Yes",
-                app.theme.style("accent").add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("        "),
-            Span::styled("[n] No", app.theme.style("text_dim")),
-        ]),
     ];
-
-    let p = Paragraph::new(lines)
-        .alignment(Alignment::Center)
-        .style(Style::default().bg(app.theme.surface));
-    f.render_widget(p, inner);
+    if app.player.is_alive() {
+        lines.push(Line::from(Span::styled(
+            if app.config.general.stop_mpv_on_quit {
+                "Playback is active · quitting stops MPV."
+            } else {
+                "Playback is active · MPV will keep running."
+            },
+            app.theme.style("text_dim"),
+        )));
+    }
+    if !app.confirming_logout && app.download_active {
+        lines.push(Line::from(Span::styled(
+            "A download is active · quitting cancels it.",
+            app.theme.style("text_dim"),
+        )));
+    }
+    lines.push(Line::from(""));
+    let yes = if app.confirming_logout || app.quit_confirm_yes {
+        app.theme.style("selection").add_modifier(Modifier::BOLD)
+    } else {
+        app.theme.style("text_dim")
+    };
+    let no = if app.confirming_logout || app.quit_confirm_yes {
+        app.theme.style("text_dim")
+    } else {
+        app.theme.style("selection").add_modifier(Modifier::BOLD)
+    };
+    lines.push(Line::from(vec![
+        Span::styled("[y] Yes", yes),
+        Span::raw("        "),
+        Span::styled("[n] No", no),
+    ]));
+    f.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .style(Style::default().bg(app.theme.surface)),
+        inner,
+    );
 }
 
 pub fn overlay_rect(app: &App, size: Rect) -> Option<Rect> {
@@ -483,13 +510,11 @@ pub fn overlay_rect(app: &App, size: Rect) -> Option<Rect> {
     if app.search_modal.is_some() {
         return Some(search_filters::rect(size));
     }
-    if app.confirming_quit || app.confirming_logout {
-        return Some(Rect::new(
-            size.x + (size.width - size.width.saturating_sub(4).min(44)) / 2,
-            size.y + (size.height - size.height.saturating_sub(2).min(7)) / 2,
-            size.width.saturating_sub(4).min(44),
-            size.height.saturating_sub(2).min(7),
-        ));
+    if app.confirming_quit {
+        return Some(quit_modal_rect(app, size));
+    }
+    if app.confirming_logout {
+        return Some(logout_modal_rect(size));
     }
     if app.screen == Screen::Help {
         return Some(size);

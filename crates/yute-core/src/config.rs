@@ -65,6 +65,8 @@ pub struct UiConfig {
     /// Subscription channel strip: on, compact, or off.
     #[serde(default = "default_subscriptions_strip")]
     pub subscriptions_strip: String,
+    /// Ask before q quits from Home. Other routes keep q unbound by default.
+    pub confirm_quit: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -767,6 +769,7 @@ impl Default for UiConfig {
             scrolloff: default_scrolloff(),
             sidebar_at_launch: default_sidebar_at_launch(),
             subscriptions_strip: default_subscriptions_strip(),
+            confirm_quit: true,
         }
     }
 }
