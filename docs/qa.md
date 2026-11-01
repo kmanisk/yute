@@ -4,6 +4,24 @@ All items below require human verification; unchecked means unverified, not pass
 Run `yute doctor` first. It uses bounded requests and never prints token values.
 A doctor success does not establish account/feed correctness.
 
+## Density / membership / repaint delivery, 2026-11-02
+
+Automated Foot-cell geometry uses 14×37 px cells and verifies complete rows only:
+
+| Terminal cells | Sidebar hidden | Sidebar open | Auto density |
+| --- | ---: | ---: | --- |
+| 80×24 | 3×3 | 2×3 | Dense |
+| 100×28 | 4×3 | 3×3 | Dense |
+| 135×32 | 5×3 | 4×3 | Compact |
+| 200×50 | 7×4 | 6×4 | Compact |
+| 320×90 | 8×7 | 8×7 | Compact |
+
+The repaint harness renders through the real `CrosstermBackend<Vec<u8>>`, feeds the emitted ANSI stream into `vt100`, and compares the emulated screen against the intended Ratatui frame after selection movement, scrolling, quit-overlay open/close, sidebar open/close, and 135×32 → 100×28 → 160×40 resize. The fixture mixes Latin, Hindi and emoji. It reproduced and fixed two real bugs: stale trailing cells after `ForcedWidth` complex graphemes, and a raw whole-title-row clear that erased logically unchanged cells outside overlays. Selection-only movement also asserts that no Kitty or Sixel image commands are emitted.
+
+Membership fixtures cover Home/video lockup/tile/playlist shapes, `:filter members`, the semantic green member badge and pre-MPV Members-only blocking. The reported Science to Technology channel is `UCBB9QWLQcK0q_WUJPKJrfbw`; authenticated live comparison of its current members feed is still manual because the anonymous TV/WEB probe did not expose the member labels. The credential-free WEB companion browse never receives OAuth/cookies. See [members.md](members.md).
+
+Metadata QA records the two Think Music India IDs separately: `FhhA5purigQ` (~31.3M views during the probe) and `fLnMzPk_p_M` (~4.63M) are different uploads, so the reported 31M/4.4M difference was not a count-unit conversion bug. Live counts remain time-dependent.
+
 ## Account and backend
 
 - [ ] TV OAuth: activation URL, Unicode QR, pending, slow-down, expiry, denial,
@@ -115,7 +133,7 @@ human QA; environment hints are not graphics-negotiation proof.
 - [ ] Like/dislike on a focused comment resolves the detail continuation first and toggles the correct server action.
 - [ ] Image attachments render through the selected graphics protocol; GIFs/WebP animate only while visible and stop driving redraws after leaving Comments.
 - [ ] With a freshly authorized TV OAuth account, `n` posts a top-level comment and `r` posts a thread reply; local state changes only after YouTube acknowledges the write. Older tokens should show the one-time `:account add` write-scope re-login message instead of fake success.
-- [ ] Normal `q` is unbound; Esc/Shift-H navigate back; `:q` and Ctrl+C quit immediately when idle but confirm while playback/download is active; `yy`, `zz`, `v`, `Space e`, and Alt-e work.
+- [ ] On Home, plain `q` opens the quit modal with No selected; on other routes it stays unbound unless configured. Esc/Shift-H navigate back; `:q` and Ctrl+C quit immediately when idle but confirm while playback/download is active; `yy`, `zz`, `v`, `Space e`, and Alt-e work.
 - [ ] Local works with networking disabled and recursively discovers media under `[downloads].directory`.
 - [ ] With `MPV seekbar` off, MPV keeps slim OSC transport controls without the draggable seekbar; repeated large seeks must not produce a seek storm. Run `yute doctor --seek-test <id>` with `--seek-engine mpv|proxy|auto --seek-cache 20` on AV1/VP9/H.264 samples. Direct failures must remain bounded, proxy must serve only loopback finite ranges, and Auto may switch at most once per persistent stall while preserving the requested target. Inspect sanitized diagnostics and `~/.cache/yute/mpv.log` on failure.
 

@@ -191,3 +191,12 @@ fn quality_command_accepts_limits_and_rejects_unbounded_input() {
     }
     assert!(completions("quality 7").contains(&"quality 720p".into()));
 }
+
+#[test]
+fn command_reference_matches_registry() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/commands.md");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        commands::markdown_reference()
+    );
+}

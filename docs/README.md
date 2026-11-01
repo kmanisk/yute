@@ -23,3 +23,8 @@ This directory contains technical documentation for `yute` and `yute-core`.
 - [Configuration notes](configuration.md): Quality ceilings, paths and current limitations.
 
 Current terminal polish validation: [delivery-validation.md](delivery-validation.md).
+
+- [`commands.md`](commands.md) — generated colon-command reference.
+- [`keys.md`](keys.md) — generated keyboard reference shared with contextual Help/action hints.
+- [`members.md`](members.md) — Members-only / Members-first parsing, fallback and safety behavior.
+- [`qa.md`](qa.md) — automated evidence plus remaining terminal/account manual checks.

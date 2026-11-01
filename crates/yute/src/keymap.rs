@@ -287,6 +287,26 @@ pub fn binding_registry() -> Vec<BindingHelp> {
     out
 }
 
+pub fn markdown_reference() -> String {
+    let mut out = String::from(
+        "# Keyboard reference\n\nGenerated from the key registries in `crates/yute/src/keymap.rs`. Contextual Help and the action bar use the same registry.\n\n| Key | Context | Action |\n| --- | --- | --- |\n",
+    );
+    for binding in binding_registry() {
+        out.push_str(&format!(
+            "| `{}` | {} | {} |\n",
+            binding.key.replace('|', r"\|"),
+            if binding.watch_only {
+                "Watch"
+            } else {
+                "Normal"
+            },
+            binding.description.replace('|', r"\|"),
+        ));
+    }
+    out.push_str("\nHome adds one route-specific safety rule: plain `q` opens the quit confirmation when `[ui].confirm_quit = true`; text-entry modes still receive the literal character.\n");
+    out
+}
+
 pub fn binding_for_action(action: Action, watch: bool) -> Option<BindingHelp> {
     let registry = binding_registry();
     if watch {

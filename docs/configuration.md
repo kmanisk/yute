@@ -3,6 +3,9 @@
 Configuration is read from `$XDG_CONFIG_HOME/yute/config.toml` (default
 `~/.config/yute/config.toml`); legacy `~/.config/ytui/config.toml` is a fallback.
 Cache uses `$XDG_CACHE_HOME/yute`; encrypted data uses `$XDG_DATA_HOME/yute`.
+Runtime state such as per-account command/search history uses `$XDG_STATE_HOME/yute`
+(default `~/.local/state/yute`). History files are replaced atomically and contain
+only the entered query/command strings, never OAuth material.
 
 ```toml
 [general]
@@ -10,14 +13,25 @@ icons = "auto" # auto, nerd, unicode, ascii, none
 
 [ui]
 sidebar_at_launch = "remember" # show, hide, remember
+subscriptions_strip = "on"     # on, compact, off
+confirm_quit = true             # q on Home asks; No is selected by default
 
 [grid]
 columns = 0 # Auto; or a fixed value from 1 through 8
+density = "auto" # auto, comfortable, compact, dense
+card_avatars = "auto" # auto, on, off
 min_card_width = 30
 sidebar_expanded = false # remembered explicit state when sidebar_at_launch = "remember"
 
+[content]
+shorts = "hide" # never, hide, show
+members = "show" # show, dim, hide
+
+[search]
+remember = true # persist up to 200 deduplicated queries per account
+
 [keys]
-quit = "" # normal q is intentionally unbound by default
+quit = "" # other-route normal-mode quit binding; Home q has its safety rule above
 
 [playback]
 max_resolution = "1080p"
@@ -96,6 +110,16 @@ selecting Auto columns and Nerd icons; the legacy ytui config was left untouched
 `yute doctor` checks TOML/type validity and reports malformed configs without values.
 
 
+## Feed density, subscriptions and membership
+
+`density = "auto"` chooses a compactness level from available terminal height. `comfortable` keeps the older taller text stack, while `compact` and `dense` reserve space for more complete 16:9 rows. Auto never renders a partial bottom row. `card_avatars` controls the two-cell channel avatar beside video titles on wide cards.
+
+`[ui].subscriptions_strip` controls the channel strip on Subscriptions. `on` uses 3–4 rows when space permits, `compact` fixes the strip to three rows, and `off` hides it. The strip supports h/l channel movement, j into the feed, k from the feed, Space to filter by a channel, Esc to clear the filter, and a bounded overflow/All slot. New-content dots are derived from the newest visible subscription upload and account-scoped last-seen state.
+
+`[content].members` is `show`, `dim`, or `hide`. Members-only cards never start MPV directly; they open an access modal. Members-first/early-access cards remain playable when YouTube exposes them as playable. See [members.md](members.md).
+
+Search/command histories are capped at 200 unique entries per account. Search persistence can be disabled with `[search].remember = false`; command history remains persisted. Use `:history clear search|command|all` for explicit removal.
+
 ## Themes and live reload
 
 ```toml
@@ -138,7 +162,7 @@ modifiers = ["bold", "reversed"]
 ```
 
 Available roles: `text`, `text_dim`, `border`, `border_focused`, `accent`,
-`selection`, `chip_active`, `chip_idle`, `badge`, `badge_live`, `badge_mix`,
+`selection`, `chip_active`, `chip_idle`, `badge`, `badge_live`, `badge_mix`, `badge_members`,
 `progress`, `skeleton`, `error`, `warning`, `scrollbar`, `popup`,
 `popup_selected`, `status`, `action_hint`. Omitted roles inherit the terminal
 styles. Colours accept `reset`, ANSI names, quoted indexes 0–255, or `#rrggbb`.
@@ -146,9 +170,10 @@ Modifiers accept `bold`, `dim`, `reversed`, and `underlined`.
 
 `:theme terminal|auto|<name>`, `:theme list`, `:theme reload`, and `:theme check`
 apply or inspect themes. Native filesystem notifications debounce config/theme
-changes for 150 ms; parsing runs off the render thread and a failed reload keeps
-the previous configuration and theme. Backend or active-player changes need a
-restart, as indicated in the status message. `NO_COLOR` removes decorative
+changes for 150 ms; parsing runs off the render thread. Reload events are emitted
+only when the resolved theme signature changes, so ordinary settings writes do not
+repaint or show a success toast. A failed theme reload keeps the previous theme and
+shows one deduplicated error line. Backend or active-player changes still need a restart. `NO_COLOR` removes decorative
 colours; unsupported RGB/indexed colours downgrade to the advertised palette.
 Contrast warnings cover known explicit colour pairs; Reset and terminal-defined
 ANSI palette entries cannot be measured without their actual RGB values. Identical

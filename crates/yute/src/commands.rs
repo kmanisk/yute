@@ -480,6 +480,35 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
     });
     matches.into_iter().map(|(_, name)| name).collect()
 }
+fn markdown_cell(text: &str) -> String {
+    text.replace('|', r"\|").replace('\n', " ")
+}
+
+pub fn markdown_reference() -> String {
+    let mut out = String::from(
+        "# Command mode\n\nGenerated from `crates/yute/src/commands.rs::REGISTRY`. Do not edit the table by hand.\n\nPress `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry prefix-aware persistent history; Down past the newest match restores the draft. Tab completes commands/arguments. `:history clear search|command|all` clears persisted input history.\n\n| Command | Aliases | Description |\n| --- | --- | --- |\n",
+    );
+    for spec in REGISTRY {
+        let aliases = if spec.aliases.is_empty() {
+            "—".to_string()
+        } else {
+            spec.aliases
+                .iter()
+                .map(|alias| format!("`:{alias}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        out.push_str(&format!(
+            "| `:{}` | {} | {} |\n",
+            markdown_cell(spec.usage),
+            aliases,
+            markdown_cell(spec.description),
+        ));
+    }
+    out.push_str("\nCommands are parsed as typed actions; they never evaluate a shell. `?` opens contextual keyboard Help, while `:help [command]` describes command syntax.\n");
+    out
+}
+
 pub fn help(topic: Option<&str>) -> Result<String, String> {
     if let Some(topic) = topic {
         let s = spec(topic).ok_or_else(|| format!("No command named '{topic}'"))?;

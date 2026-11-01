@@ -1228,3 +1228,12 @@ fn help_filter_is_live_and_case_insensitive() {
             .contains("queue")
     }));
 }
+
+#[test]
+fn keyboard_reference_matches_registry() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keys.md");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        yute::keymap::markdown_reference()
+    );
+}
