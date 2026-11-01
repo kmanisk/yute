@@ -1055,6 +1055,71 @@ async fn handle_key_event(
         }
     }
 
+    if app.screen == Screen::Help {
+        use crossterm::event::KeyModifiers;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
+            app.help_filtering = false;
+            app.help_filter.clear();
+            app.nav_back();
+            ensure_screen_loaded(app, tx);
+            return;
+        }
+        if app.help_filtering {
+            match key.code {
+                KeyCode::Enter => app.help_filtering = false,
+                KeyCode::Backspace => {
+                    app.help_filter.pop();
+                    app.help_scroll = 0;
+                }
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    app.help_filter.push(c);
+                    app.help_scroll = 0;
+                }
+                _ => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Char('/') => {
+                app.help_filtering = true;
+                app.help_scroll = 0;
+            }
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => {
+                app.help_tab = (app.help_tab + ui::help::TABS.len() - 1) % ui::help::TABS.len();
+                app.help_scroll = 0;
+            }
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+                app.help_tab = (app.help_tab + 1) % ui::help::TABS.len();
+                app.help_scroll = 0;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                app.help_scroll = app.help_scroll.saturating_add(1)
+            }
+            KeyCode::Up | KeyCode::Char('k') => app.help_scroll = app.help_scroll.saturating_sub(1),
+            KeyCode::Char('d') if ctrl => app.help_scroll = app.help_scroll.saturating_add(10),
+            KeyCode::Char('u') if ctrl => app.help_scroll = app.help_scroll.saturating_sub(10),
+            KeyCode::Char('g') => app.help_scroll = 0,
+            KeyCode::Char('G') => {
+                app.help_scroll = ui::help::entry_count(app)
+                    .saturating_sub(1)
+                    .min(u16::MAX as usize) as u16
+            }
+            KeyCode::Char('1'..='4') => {
+                if let KeyCode::Char(c) = key.code {
+                    app.help_tab = c as usize - '1' as usize;
+                }
+                app.help_scroll = 0;
+            }
+            _ => {}
+        }
+        return;
+    }
+
     if app.screen == Screen::Home
         && key.code == KeyCode::Char('q')
         && key.modifiers.is_empty()
@@ -1105,32 +1170,6 @@ async fn handle_key_event(
         && app.focus != Focus::Sidebar
         && handle_watch_action(app, action, count, tx.clone())
     {
-        return;
-    }
-    if app.screen == Screen::Help {
-        match action {
-            Action::Down => {
-                app.help_scroll = app
-                    .help_scroll
-                    .saturating_add(count as u16)
-                    .min(ui::help::HELP_LINES.saturating_sub(1) as u16)
-            }
-            Action::Up => app.help_scroll = app.help_scroll.saturating_sub(count as u16),
-            Action::PageDown | Action::HalfPageDown => {
-                app.help_scroll = app
-                    .help_scroll
-                    .saturating_add(10)
-                    .min(ui::help::HELP_LINES.saturating_sub(1) as u16)
-            }
-            Action::PageUp | Action::HalfPageUp => {
-                app.help_scroll = app.help_scroll.saturating_sub(10)
-            }
-            Action::First => app.help_scroll = 0,
-            Action::Last => app.help_scroll = ui::help::HELP_LINES.saturating_sub(1) as u16,
-            Action::Back | Action::Help => app.nav_back(),
-            Action::ForceQuit => request_quit(app),
-            _ => {}
-        }
         return;
     }
 
@@ -1327,6 +1366,9 @@ async fn handle_key_event(
     }
     if action == Action::Help {
         app.help_scroll = 0;
+        app.help_tab = 0;
+        app.help_filter.clear();
+        app.help_filtering = false;
         app.set_screen(Screen::Help);
         return;
     }
@@ -5449,6 +5491,10 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
         }
         Command::Refresh => refresh_current_feed(app, tx),
         Command::Keys => {
+            app.help_scroll = 0;
+            app.help_tab = 0;
+            app.help_filter.clear();
+            app.help_filtering = false;
             app.set_screen(Screen::Help);
         }
         Command::Shorts(show) => {
@@ -7107,6 +7153,75 @@ mod feed_ui_tests {
         assert!(!app.should_quit);
         assert!(!app.confirming_quit);
         assert_eq!(app.screen, Screen::Settings);
+    }
+
+    #[tokio::test]
+    async fn help_tabs_filter_scroll_and_close_are_raw_key_driven() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let (mut app, _) = app_and_cards();
+        app.screen = Screen::Home;
+        app.set_screen(Screen::Help);
+        let (tx, _) = channel(8);
+        let mut keys = KeymapState::new();
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.help_tab, 1);
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert!(app.help_filtering);
+        for c in "queue".chars() {
+            handle_key_event(
+                &mut app,
+                &mut keys,
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+                tx.clone(),
+            )
+            .await;
+        }
+        assert_eq!(app.help_filter, "queue");
+        assert!(!yute::ui::help::rows(&app).is_empty());
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert!(!app.help_filtering);
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.help_scroll, 1);
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.help_scroll, 11);
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
+            tx,
+        )
+        .await;
+        assert_eq!(app.screen, Screen::Home);
     }
 
     #[tokio::test]

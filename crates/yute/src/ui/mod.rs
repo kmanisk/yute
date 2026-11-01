@@ -288,8 +288,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             watch::render_watch(f, app, inner_content);
         }
         Screen::Help => {
-            grid::render_grid(f, app, inner_content);
-            help::render_help(f, app, size);
+            let body = Rect::new(
+                size.x,
+                size.y.saturating_add(1),
+                size.width,
+                size.height.saturating_sub(2),
+            );
+            help::render_help(f, app, body);
         }
     }
 

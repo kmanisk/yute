@@ -1,120 +1,316 @@
-use crate::app::App;
+use crate::app::{App, Screen};
+use crate::keymap::{self, Action};
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-const ENTRIES: &[(&str, &str)] = &[
-    ("Navigation", ""),
-    (
-        "Space e / Alt-e / b",
-        "Toggle sidebar; very narrow terminals hide it temporarily",
-    ),
-    ("Enter", "Open/play selected entity"),
-    ("Shift-Enter", "Item actions: play, copy, save, download"),
-    ("arrows", "Move between cards"),
-    ("Ctrl-d/u, Ctrl-f/b", "Half/full page"),
-    ("Tab / Shift-Tab", "Cycle pane focus"),
-    (
-        ":play-select / :audio",
-        "Available video / original audio formats",
-    ),
-    ("Other panes", ""),
-    ("Settings: j/k", "Choose setting; h/l/Enter changes it"),
-    (
-        "Account",
-        "ga lists accounts; :acc picker; a add, d remove, 1-9 switch",
-    ),
-    (
-        "Command: :",
-        "Type commands; Tab completes; Up/Down history",
-    ),
-    (
-        ":help <command>",
-        "Command syntax, description and examples",
-    ),
-    ("Esc / Shift-H", "Previous route / close"),
-    (
-        ":q / :quit / Ctrl-c",
-        "Quit; active playback/download asks for confirmation",
-    ),
-    ("Help: j/k, gg/G", "Scroll help; ? or Esc closes"),
-];
-pub const HELP_LINES: usize = ENTRIES.len()
-    + crate::keymap::BINDINGS.len()
-    + crate::keymap::G_BINDINGS.len()
-    + crate::keymap::WATCH_BINDINGS.len()
-    + 1;
+pub const TABS: [&str; 4] = ["Context", "All keys", "Commands", "Search"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelpRow {
+    pub group: &'static str,
+    pub key: String,
+    pub description: String,
+}
+
+fn group(action: Action) -> &'static str {
+    use Action::*;
+    match action {
+        Up | Down | Left | Right | First | Last | PageDown | PageUp | HalfPageDown | HalfPageUp
+        | CenterSelection | AlignTop | AlignBottom => "Movement",
+        NavHome | NavWatch | NavSubs | NavHistory | NavWatchLater | NavPlaylists | NavLiked
+        | NavLocal | NavQueue | NavAccounts | NavChannel | NavBackHistory | NavForwardHistory
+        | Back | CycleFocusForward | CycleFocusBackward | ToggleSidebar | FocusSidebar
+        | PrevChip | NextChip => "Navigation",
+        PauseResume | SeekBack5 | SeekForward5 | SeekBack30 | SeekForward30 | NextItem
+        | PrevItem | VolumeUp | VolumeDown | ToggleMute | SpeedDown | SpeedUp | PrevChapter
+        | NextChapter | CycleSubtitles | ToggleSponsorBlock | ToggleChat | ToggleDescription
+        | ToggleFullscreen | ToggleAutoplay | ToggleStats | StopPlayback => "Playback",
+        FocusSearch | Filter | PrevFilter | NextFilter => "Search",
+        CommandLine => "Command line",
+        NavSettings => "Settings",
+        AddToWatchLater | MarkWatched => "Library",
+        _ => "Content",
+    }
+}
+
+fn human_screen(screen: Screen) -> &'static str {
+    match screen {
+        Screen::Home => "Home",
+        Screen::Search => "Search",
+        Screen::Watch => "Watch",
+        Screen::Subscriptions => "Subscriptions",
+        Screen::History => "History",
+        Screen::WatchLater => "Watch Later",
+        Screen::Playlists => "Playlists",
+        Screen::PlaylistView => "Playlist",
+        Screen::ChannelView => "Channel",
+        Screen::Liked => "Liked videos",
+        Screen::LocalVideos => "Local videos",
+        Screen::Queue => "Queue",
+        Screen::Settings => "Settings",
+        Screen::Accounts => "Accounts",
+        Screen::Help => "Help",
+    }
+}
+
+pub fn context_screen(app: &App) -> Screen {
+    app.nav_history
+        .last()
+        .map_or(Screen::Home, |state| state.screen)
+}
+
+fn binding_rows(app: &App, context_only: bool) -> Vec<HelpRow> {
+    let screen = context_screen(app);
+    let registry = keymap::binding_registry();
+    let mut rows = Vec::new();
+    if context_only {
+        let current = registry.iter().filter(|binding| {
+            if screen == Screen::Watch {
+                binding.watch_only
+                    || matches!(
+                        binding.action,
+                        Action::Back | Action::CommandLine | Action::Help
+                    )
+            } else if screen == Screen::Settings {
+                matches!(
+                    binding.action,
+                    Action::Up
+                        | Action::Down
+                        | Action::Left
+                        | Action::Right
+                        | Action::PlayDefault
+                        | Action::Back
+                        | Action::FocusSearch
+                )
+            } else {
+                !binding.watch_only
+                    && matches!(group(binding.action), "Movement" | "Content" | "Search")
+            }
+        });
+        rows.extend(current.map(|binding| HelpRow {
+            group: group(binding.action),
+            key: binding.key.clone(),
+            description: binding.description.into(),
+        }));
+        rows.push(HelpRow {
+            group: "Navigation",
+            key: "".into(),
+            description: format!("Global keys · current view: {}", human_screen(screen)),
+        });
+    }
+    for binding in registry
+        .iter()
+        .filter(|binding| !context_only || !binding.watch_only || screen == Screen::Watch)
+    {
+        if context_only
+            && rows
+                .iter()
+                .any(|row| row.key == binding.key && row.description == binding.description)
+        {
+            continue;
+        }
+        rows.push(HelpRow {
+            group: group(binding.action),
+            key: binding.key.clone(),
+            description: binding.description.into(),
+        });
+    }
+    rows
+}
+
+fn command_rows() -> Vec<HelpRow> {
+    crate::commands::REGISTRY
+        .iter()
+        .map(|spec| {
+            let aliases = if spec.aliases.is_empty() {
+                String::new()
+            } else {
+                format!(" · aliases: {}", spec.aliases.join(", "))
+            };
+            HelpRow {
+                group: "Command line",
+                key: format!(":{}", spec.usage),
+                description: format!("{}{}", spec.description, aliases),
+            }
+        })
+        .collect()
+}
+
+fn search_rows() -> Vec<HelpRow> {
+    vec![
+        HelpRow {
+            group: "Search",
+            key: "/".into(),
+            description: "Open search input".into(),
+        },
+        HelpRow {
+            group: "Search",
+            key: "↑/↓ · Ctrl-p/n".into(),
+            description: "Cycle matching recent searches; Down past newest restores the draft"
+                .into(),
+        },
+        HelpRow {
+            group: "Search",
+            key: "Delete".into(),
+            description: "Remove the selected recent search".into(),
+        },
+        HelpRow {
+            group: "Search",
+            key: "f".into(),
+            description: "Open server-side search filters from Search results".into(),
+        },
+        HelpRow {
+            group: "Search",
+            key: "M".into(),
+            description: "Disable music-search bias for the current query".into(),
+        },
+        HelpRow {
+            group: "Search",
+            key: ":search <query>".into(),
+            description: "Search from command mode".into(),
+        },
+        HelpRow {
+            group: "Search",
+            key: ":search-filters".into(),
+            description: "Edit verified server-side search filters".into(),
+        },
+        HelpRow {
+            group: "Search",
+            key: ":history clear search".into(),
+            description: "Clear persisted search history for this account".into(),
+        },
+    ]
+}
+
+pub fn rows(app: &App) -> Vec<HelpRow> {
+    let mut rows = match app.help_tab.min(3) {
+        0 => binding_rows(app, true),
+        1 => binding_rows(app, false),
+        2 => command_rows(),
+        _ => search_rows(),
+    };
+    let query = app.help_filter.trim().to_lowercase();
+    if !query.is_empty() {
+        rows.retain(|row| {
+            format!("{} {} {}", row.group, row.key, row.description)
+                .to_lowercase()
+                .contains(&query)
+        });
+    }
+    rows
+}
+
+pub fn entry_count(app: &App) -> usize {
+    rows(app).len()
+}
 
 pub fn render_help(f: &mut Frame, app: &App, area: Rect) {
-    let popup_w = 70u16.min(area.width.saturating_sub(4));
-    let popup_h = 24u16.min(area.height.saturating_sub(2));
-
-    let popup_x = area.x + (area.width.saturating_sub(popup_w)) / 2;
-    let popup_y = area.y + (area.height.saturating_sub(popup_h)) / 2;
-
-    let popup_rect = Rect::new(popup_x, popup_y, popup_w, popup_h);
-    f.render_widget(Clear, popup_rect);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(app.theme.style("accent"))
-        .title(format!(
-            " {:?} · Help ",
-            app.nav_history
-                .last()
-                .map_or(app.screen, |route| route.screen)
-        ))
-        .style(Style::default().bg(app.theme.surface));
-
-    let inner = block.inner(popup_rect);
-    f.render_widget(block, popup_rect);
-
-    let mut lines = Vec::new();
-    let generated = crate::keymap::BINDINGS
-        .iter()
-        .map(|(key, _, description)| (key.to_string(), *description))
-        .chain(
-            crate::keymap::G_BINDINGS
-                .iter()
-                .map(|(key, _, description)| (format!("g{key}"), *description)),
-        );
-    let watch = std::iter::once(("Watch: video details".to_string(), "")).chain(
-        crate::keymap::WATCH_BINDINGS
-            .iter()
-            .map(|(keys, _, description, _)| {
-                (
-                    keys.chars()
-                        .map(|c| {
-                            if c == ' ' {
-                                "Space".to_string()
-                            } else {
-                                c.to_string()
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("/"),
-                    *description,
-                )
-            }),
-    );
-    let entries = generated
-        .chain(watch)
-        .chain(ENTRIES.iter().map(|(key, desc)| (key.to_string(), *desc)));
-    for (k, desc) in entries {
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!(" {k:<22}"),
-                app.theme.style("accent").add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(desc, app.theme.style("text")),
-        ]));
+    if area.width < 10 || area.height < 6 {
+        return;
     }
-
-    let max_scroll = HELP_LINES.saturating_sub(inner.height as usize) as u16;
+    let inner = super::pane::Pane::new("Help", true).render(f, area, &app.theme);
+    if inner.height < 3 {
+        return;
+    }
+    let tab_spans = TABS
+        .iter()
+        .enumerate()
+        .flat_map(|(i, tab)| {
+            let style = if i == app.help_tab {
+                app.theme
+                    .style("accent")
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                app.theme.style("text_dim")
+            };
+            [Span::styled(format!(" {tab} "), style), Span::raw(" ")]
+        })
+        .collect::<Vec<_>>();
     f.render_widget(
-        Paragraph::new(lines).scroll((app.help_scroll.min(max_scroll), 0)),
-        inner,
+        Paragraph::new(Line::from(tab_spans)),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let query = if app.help_filtering {
+        format!("Filter: {}█", app.help_filter)
+    } else if app.help_filter.is_empty() {
+        String::new()
+    } else {
+        format!("Filter: {}", app.help_filter)
+    };
+    if !query.is_empty() {
+        f.render_widget(
+            Paragraph::new(super::text::truncate_str(&query, inner.width as usize))
+                .style(app.theme.style("accent")),
+            Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        );
+    }
+    let top = inner.y + if query.is_empty() { 1 } else { 2 };
+    let height = inner.bottom().saturating_sub(top).saturating_sub(1);
+    if height == 0 {
+        return;
+    }
+    let cols = if inner.width >= 150 {
+        3
+    } else if inner.width >= 90 {
+        2
+    } else {
+        1
+    };
+    let gap = u16::from(cols > 1);
+    let col_w = inner.width.saturating_sub(gap * (cols - 1) as u16) / cols as u16;
+    let all = rows(app);
+    let row_count = all.len().div_ceil(cols);
+    let max_scroll = row_count.saturating_sub(height as usize);
+    let scroll = usize::from(app.help_scroll).min(max_scroll);
+    for pos in 0..(height as usize * cols) {
+        let visual_row = pos / cols;
+        let col = pos % cols;
+        let index = (scroll + visual_row) * cols + col;
+        let Some(row) = all.get(index) else {
+            continue;
+        };
+        let x = inner.x + col as u16 * (col_w + gap);
+        let key_w = (col_w / 3).clamp(8, 22);
+        let key = super::text::truncate_str(&row.key, key_w.saturating_sub(2) as usize);
+        let desc_w = col_w.saturating_sub(key_w + 1);
+        let desc = if row.key.is_empty() {
+            format!("{} · {}", row.group, row.description)
+        } else {
+            super::text::truncate_str(&row.description, desc_w as usize)
+        };
+        let spans = if row.key.is_empty() {
+            vec![Span::styled(
+                super::text::truncate_str(&desc, col_w as usize),
+                app.theme.style("accent").add_modifier(Modifier::BOLD),
+            )]
+        } else {
+            vec![
+                Span::styled(
+                    format!(" {:<width$}", key, width = key_w.saturating_sub(1) as usize),
+                    app.theme.style("selection").add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+                Span::styled(desc, app.theme.style("text")),
+            ]
+        };
+        f.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect::new(x, top + visual_row as u16, col_w, 1),
+        );
+    }
+    let indicator = format!(
+        "{} · {}/{}",
+        human_screen(context_screen(app)),
+        scroll.saturating_add(1).min(row_count.max(1)),
+        row_count.max(1)
+    );
+    f.render_widget(
+        Paragraph::new(indicator)
+            .alignment(ratatui::layout::Alignment::Right)
+            .style(app.theme.style("text_dim")),
+        Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1),
     );
 }

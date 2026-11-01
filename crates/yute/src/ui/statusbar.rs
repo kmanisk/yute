@@ -6,6 +6,18 @@ pub fn render_statusbar(f: &mut Frame, app: &App, area: Rect) {
     if area.is_empty() {
         return;
     }
+    if app.screen == crate::app::Screen::Help {
+        let hint = if app.help_filtering {
+            "Type to filter · Enter done · Esc close"
+        } else {
+            "Esc close · / filter · h/l tabs · j/k scroll"
+        };
+        f.render_widget(
+            Paragraph::new(hint).style(app.theme.style("action_hint")),
+            area,
+        );
+        return;
+    }
     if app.screen == crate::app::Screen::Watch && app.focus == Focus::CommentInput {
         f.render_widget(
             Paragraph::new("Enter submit · Esc cancel").style(app.theme.style("action_hint")),

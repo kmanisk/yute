@@ -1154,3 +1154,77 @@ fn subscriptions_strip_handles_long_names_hindi_overflow_and_visibility() {
         0
     );
 }
+
+#[test]
+fn help_redesign_renders_tabs_registry_and_account_header_at_target_sizes() {
+    use std::collections::BTreeSet;
+    use yute::app::Screen;
+    let mut app = create_mock_app();
+    app.transition(Screen::Help, true);
+    app.help_tab = 1;
+    let registry = yute::keymap::binding_registry();
+    let rows = yute::ui::help::rows(&app);
+    let help_pairs = rows
+        .iter()
+        .map(|row| (row.key.clone(), row.description.clone()))
+        .collect::<BTreeSet<_>>();
+    for binding in &registry {
+        assert!(
+            help_pairs.contains(&(binding.key.clone(), binding.description.to_string())),
+            "missing bound key from Help: {}",
+            binding.key
+        );
+    }
+    assert_eq!(
+        help_pairs.len(),
+        registry
+            .iter()
+            .map(|b| (b.key.clone(), b.description.to_string()))
+            .collect::<BTreeSet<_>>()
+            .len()
+    );
+
+    app.help_tab = 2;
+    assert_eq!(
+        yute::ui::help::rows(&app).len(),
+        yute::commands::REGISTRY.len()
+    );
+    for (w, h) in [(80, 24), (135, 32), (200, 50)] {
+        app.help_tab = 0;
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let text = buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("Context"));
+        assert!(text.contains("All keys"));
+        assert!(text.contains("Commands"));
+        assert!(text.contains("Search"));
+        assert!(
+            text.contains("Anonymous"),
+            "global account header must remain visible"
+        );
+        assert!(!text.contains("ChannelView"));
+        assert!(!text.contains("? help"));
+        assert!(text.contains("Esc close"));
+    }
+}
+
+#[test]
+fn help_filter_is_live_and_case_insensitive() {
+    use yute::app::Screen;
+    let mut app = create_mock_app();
+    app.transition(Screen::Help, true);
+    app.help_tab = 1;
+    app.help_filter = "queue".into();
+    let rows = yute::ui::help::rows(&app);
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| {
+        format!("{} {} {}", row.group, row.key, row.description)
+            .to_lowercase()
+            .contains("queue")
+    }));
+}
