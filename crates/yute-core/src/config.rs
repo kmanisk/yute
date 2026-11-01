@@ -199,6 +199,10 @@ pub struct GridConfig {
     #[serde(default = "default_show_shorts")]
     pub show_shorts: bool,
     pub sidebar_expanded: bool,
+    #[serde(default = "default_grid_density")]
+    pub density: String,
+    #[serde(default = "default_card_avatars")]
+    pub card_avatars: String,
 }
 
 fn default_columns() -> u16 {
@@ -209,6 +213,14 @@ fn default_show_shorts() -> bool {
     true
 }
 
+fn default_grid_density() -> String {
+    "auto".into()
+}
+
+fn default_card_avatars() -> String {
+    "auto".into()
+}
+
 impl Default for GridConfig {
     fn default() -> Self {
         Self {
@@ -216,6 +228,8 @@ impl Default for GridConfig {
             min_card_width: 30,
             show_shorts: true,
             sidebar_expanded: false,
+            density: default_grid_density(),
+            card_avatars: default_card_avatars(),
         }
     }
 }

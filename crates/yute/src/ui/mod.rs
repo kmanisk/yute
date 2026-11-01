@@ -108,9 +108,22 @@ impl ShellLayout {
             u16::from(has_tabs),
         );
         let pane = Rect::new(content_x, body.y, width, body.height);
-        // Keep card borders inside the content frame; the grid reserves its own
-        // scrollbar column so neither can overwrite a card edge.
-        let content = pane::Pane::new("", false).inner(pane);
+        // Feed grids keep the frame border plus exactly one horizontal padding
+        // cell, but no extra vertical padding. This leaves enough height for
+        // three YouTube-density rows at common laptop terminal sizes.
+        let content = if matches!(
+            app.screen,
+            Screen::Watch | Screen::Settings | Screen::Accounts | Screen::Help
+        ) {
+            pane::Pane::new("", false).inner(pane)
+        } else {
+            Rect::new(
+                pane.x.saturating_add(2),
+                pane.y.saturating_add(1),
+                pane.width.saturating_sub(4),
+                pane.height.saturating_sub(2),
+            )
+        };
         let title = Rect::new(content.x, content.y, content.width, 0);
         Self {
             filterbar,
@@ -166,7 +179,7 @@ pub fn prepare_viewport(app: &mut App, size: Rect) {
     area.height = area.height.saturating_sub(header);
     let geometry = grid::GridGeometry::new(area, &app.config.grid, app.cell_w_px, app.cell_h_px);
     if app.current_view_mode() == ViewMode::List
-        || area.width < 72
+        || area.width < 40
         || geometry.card_height > area.height
     {
         list::prepare_viewport(app, area);

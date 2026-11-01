@@ -4699,6 +4699,11 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
                     };
                     app.scroll_row = 0;
                 }
+                "density" => {
+                    app.config.grid.density = value;
+                    app.scroll_row = 0;
+                }
+                "card-avatars" => app.config.grid.card_avatars = value,
                 "min-card-width" => app.config.grid.min_card_width = value.parse().unwrap_or(30),
                 "scrolloff" => app.config.ui.scrolloff = value.parse().unwrap_or(3),
                 "action-bar" => app.config.ui.action_bar = value,

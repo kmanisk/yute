@@ -155,6 +155,14 @@ fn set_command(args: &str) -> Result<Command, String> {
                 return Err("columns must be auto or 1..8".into());
             }
         }
+        "density" => match value {
+            "auto" | "comfortable" | "compact" | "dense" => {}
+            _ => return Err("density must be auto|comfortable|compact|dense".into()),
+        },
+        "card-avatars" => match value {
+            "auto" | "on" | "off" => {}
+            _ => return Err("card-avatars must be auto|on|off".into()),
+        },
         "min-card-width" => match value.parse::<u16>() {
             Ok(width) if (28..=40).contains(&width) => {}
             _ => return Err("min-card-width must be 28..40".into()),
@@ -342,6 +350,8 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
                 "icons",
                 "quality",
                 "columns",
+                "density",
+                "card-avatars",
                 "min-card-width",
                 "scrolloff",
                 "action-bar",
@@ -385,6 +395,8 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
             "set columns",
             &["auto", "1", "2", "3", "4", "5", "6", "7", "8"],
         ),
+        ("set density", &["auto", "comfortable", "compact", "dense"]),
+        ("set card-avatars", &["auto", "on", "off"]),
         ("set action-bar", &["auto", "off"]),
         ("set codec", &["auto", "av1", "vp9", "h264"]),
         ("set audio-codec", &["auto", "opus", "aac"]),

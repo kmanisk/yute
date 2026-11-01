@@ -328,7 +328,7 @@ fn test_fixed_three_columns_preserve_selection_when_scrolling() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("Channel 10"));
+    assert!(text.contains("Test Video Title Number 10"));
     assert_eq!(app.selected_card().unwrap().id(), "test_vid_10");
 }
 
@@ -889,8 +889,7 @@ fn compact_footer_and_card_hierarchy() {
         .iter()
         .position(|line| line.contains("Channel 1"))
         .unwrap();
-    assert!(rows[channel_row + 1].contains("15K views"));
-    assert!(rows[channel_row + 1].contains("3 days ago"));
+    assert!(rows[channel_row].contains("15K views"));
     let accent_cells = buffer
         .content
         .iter()
@@ -956,7 +955,7 @@ fn wide_grid_fills_content_and_uses_more_than_three_columns() {
     for width in [180, 210, 240, 280] {
         let geometry = GridGeometry::new(Rect::new(0, 0, width, 50), &config.grid, 9., 18.);
         assert!(geometry.columns > 3 && geometry.columns <= 8);
-        assert!((30..=44).contains(&geometry.card_width));
+        assert!((20..=44).contains(&geometry.card_width));
         assert!(geometry.first_column_offset <= 4);
         let physical_aspect =
             geometry.thumbnail_width as f32 * 9. / (geometry.thumbnail_height as f32 * 18.);

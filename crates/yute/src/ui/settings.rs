@@ -50,6 +50,8 @@ pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Music search bias", "auto requests Videos and a metadata-based 3–20 minute range; M removes this for the query."),
     ("Network engine", "auto: finite-range transport for normal YouTube videos, direct MPV for live/local. mpv: direct only. proxy: force finite ranges."),
     ("Sidebar at startup", "show always opens it; hide keeps it closed; remember restores the last explicit runtime state."),
+    ("Grid density", "auto chooses compact or dense from available terminal height; comfortable keeps the older four-text-line layout."),
+    ("Card avatars", "auto shows channel avatars on wide cards outside Channel views; on/off forces the preference."),
 ];
 const RESOLUTIONS: &[&str] = &["480p", "720p", "1080p", "1440p", "2160p", "best"];
 const CACHE_SECONDS: &[u16] = &[10, 20, 30, 45, 60, 90, 120];
@@ -141,6 +143,8 @@ fn value(app: &App, index: usize) -> String {
         40 => app.config.search.music_bias.clone(),
         41 => app.config.playback.network_engine.clone(),
         42 => app.config.ui.sidebar_at_launch.clone(),
+        43 => app.config.grid.density.clone(),
+        44 => app.config.grid.card_avatars.clone(),
         _ => String::new(),
     }
 }
@@ -161,7 +165,7 @@ pub const GROUPS: [&str; 8] = [
 pub fn group(index: usize) -> usize {
     match index {
         3 | 41 => 1,
-        1 | 9..=17 | 32 | 38 | 42 => 2,
+        1 | 9..=17 | 32 | 38 | 42..=44 => 2,
         7 => 3,
         39 | 40 => 4,
         18..=24 | 31 => 5,
@@ -187,7 +191,8 @@ pub fn indices(app: &App) -> Vec<usize> {
         .collect::<Vec<_>>();
     if q.is_empty() && g == 2 {
         // Put the settings people use to control layout together at the top.
-        const APPEARANCE_ORDER: &[usize] = &[14, 42, 15, 16, 1, 11, 12, 13, 17, 9, 10, 32, 38];
+        const APPEARANCE_ORDER: &[usize] =
+            &[14, 42, 15, 16, 1, 43, 44, 11, 12, 13, 17, 9, 10, 32, 38];
         indices.sort_by_key(|i| {
             APPEARANCE_ORDER
                 .iter()
@@ -547,6 +552,23 @@ pub fn cycle_setting(app: &mut App, forward: bool) {
             )
             .into()
         }
+        43 => {
+            app.config.grid.density = step(
+                &["auto", "comfortable", "compact", "dense"],
+                &app.config.grid.density.as_str(),
+                forward,
+            )
+            .into();
+            app.scroll_row = 0;
+        }
+        44 => {
+            app.config.grid.card_avatars = step(
+                &["auto", "on", "off"],
+                &app.config.grid.card_avatars.as_str(),
+                forward,
+            )
+            .into()
+        }
         _ => return,
     }
     if app.settings_index == 9 {
@@ -657,6 +679,18 @@ pub fn open_editor(app: &mut App) -> bool {
                 .map(str::to_string)
                 .collect(),
         ),
+        43 => Some(
+            ["auto", "comfortable", "compact", "dense"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
+        44 => Some(
+            ["auto", "on", "off"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
         _ => None,
     };
     if let Some(options) = choices {
@@ -751,6 +785,17 @@ fn apply_value(app: &mut App, setting: usize, value: &str) -> anyhow::Result<()>
         42 => match value {
             "show" | "hide" | "remember" => app.config.ui.sidebar_at_launch = value.into(),
             _ => anyhow::bail!("Sidebar at launch must be show, hide or remember"),
+        },
+        43 => match value {
+            "auto" | "comfortable" | "compact" | "dense" => {
+                app.config.grid.density = value.into();
+                app.scroll_row = 0;
+            }
+            _ => anyhow::bail!("Grid density must be auto, comfortable, compact or dense"),
+        },
+        44 => match value {
+            "auto" | "on" | "off" => app.config.grid.card_avatars = value.into(),
+            _ => anyhow::bail!("Card avatars must be auto, on or off"),
         },
         _ => anyhow::bail!("This setting uses the toggle control"),
     }
