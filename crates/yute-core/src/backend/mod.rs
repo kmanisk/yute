@@ -86,6 +86,9 @@ pub trait Backend: Send + Sync {
     ) -> anyhow::Result<models::ChannelPage> {
         anyhow::bail!("Channel details are unavailable from this backend")
     }
+    async fn channel_details(&self, _id: &str) -> anyhow::Result<models::ChannelDetails> {
+        anyhow::bail!("Channel header details are unavailable from this backend")
+    }
 
     async fn live_chat(&self, token: &str) -> anyhow::Result<ChatBatch>;
     async fn mark_watched(&self, id: &str) -> anyhow::Result<()>;
@@ -405,6 +408,18 @@ impl Backend for BackendChain {
         for backend in &self.backends {
             match backend.channel_page(id, params).await {
                 Ok(page) => return Ok(page),
+                Err(e) if e.is::<crate::accounts::AccountCancelled>() => return Err(e),
+                Err(e) => error = e,
+            }
+        }
+        Err(error)
+    }
+
+    async fn channel_details(&self, id: &str) -> anyhow::Result<models::ChannelDetails> {
+        let mut error = anyhow::anyhow!("No channel header backend configured");
+        for backend in &self.backends {
+            match backend.channel_details(id).await {
+                Ok(details) => return Ok(details),
                 Err(e) if e.is::<crate::accounts::AccountCancelled>() => return Err(e),
                 Err(e) => error = e,
             }

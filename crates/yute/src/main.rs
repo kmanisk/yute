@@ -945,7 +945,14 @@ async fn handle_key_event(
                     .unwrap_or_else(|| app.search_input.trim().to_string());
                 if !query.is_empty() {
                     app.focus = Focus::Content;
-                    dispatch_command(app, yute::commands::Command::Search(query), tx);
+                    if app.screen == Screen::ChannelView {
+                        app.filter_text = query.clone();
+                        app.selected_index = 0;
+                        app.scroll_row = 0;
+                        app.status_text = format!("Channel filter: {query}");
+                    } else {
+                        dispatch_command(app, yute::commands::Command::Search(query), tx);
+                    }
                 }
             }
             KeyCode::Esc => app.focus = Focus::Content,
@@ -1155,6 +1162,22 @@ async fn handle_key_event(
             }
         }
     }
+    if app.screen == Screen::ChannelView
+        && app.focus == Focus::Chips
+        && action == Action::OpenBrowser
+    {
+        if let Some(yute::app::DetailRoute::Channel(route)) = &app.detail_route {
+            let url = route
+                .details
+                .as_ref()
+                .and_then(|details| details.join_url.clone())
+                .unwrap_or_else(|| {
+                    format!("https://www.youtube.com/channel/{}/join", route.channel.id)
+                });
+            open_system_url(url, tx);
+        }
+        return;
+    }
     use yute::commands::{Command as AppCommand, CopyTarget};
     let command = match action {
         Action::NavChannel => Some(AppCommand::Channel),
@@ -1198,6 +1221,13 @@ async fn handle_key_event(
             }
             _ => {}
         }
+    }
+    if app.screen == Screen::ChannelView
+        && matches!(action, Action::NextFilter | Action::PrevFilter)
+        && !app.chips.is_empty()
+    {
+        switch_channel_server_chip(app, action == Action::NextFilter, tx);
+        return;
     }
     if matches!(action, Action::NextFilter | Action::PrevFilter) {
         if !matches!(
@@ -1248,6 +1278,12 @@ async fn handle_key_event(
 
     if app.focus == Focus::Chips {
         match action {
+            Action::PlayDefault if app.screen == Screen::ChannelView => {
+                if let Some(yute::app::DetailRoute::Channel(route)) = &mut app.detail_route {
+                    route.description_expanded = !route.description_expanded;
+                }
+                return;
+            }
             Action::PlayDefault | Action::Down | Action::Back => {
                 app.focus = Focus::Content;
                 return;
@@ -1366,7 +1402,12 @@ async fn handle_key_event(
             }
             Action::ForceQuit => request_quit(app),
             Action::Up => {
-                if app.screen == Screen::Watch {
+                if app.screen == Screen::ChannelView
+                    && app.focus == Focus::Content
+                    && app.selected_index < grid_cols.max(1)
+                {
+                    app.focus = Focus::Chips;
+                } else if app.screen == Screen::Watch {
                     if app.watch_right_mode == yute::app::WatchRightMode::Comments {
                         app.comments_cursor = app.comments_cursor.saturating_sub(1);
                     } else {
@@ -2755,6 +2796,8 @@ fn dispatch_open(app: &mut App, action: yute::actions::OpenAction, tx: Sender<Ap
                     tabs: Vec::new(),
                     active: 0,
                     subscribed: None,
+                    details: None,
+                    description_expanded: false,
                     pages: Default::default(),
                 },
             )));
@@ -2800,6 +2843,8 @@ fn fetch_channel(app: &mut App, tx: Sender<AppEvent>) {
         return;
     };
     let route_id = route.channel.id.clone();
+    let needs_details = route.details.is_none()
+        && yute::backend::models::subscription_tab_params(&route_id).is_none();
     let (browse_id, params) =
         if let Some(params) = yute::backend::models::subscription_tab_params(&route_id) {
             (
@@ -2817,8 +2862,20 @@ fn fetch_channel(app: &mut App, tx: Sender<AppEvent>) {
     tokio::spawn(async move {
         let result = backend.channel_page(&browse_id, params.as_deref()).await;
         let _ = tx
-            .send(AppEvent::ChannelLoaded(generation, route_id, result))
+            .send(AppEvent::ChannelLoaded(
+                generation,
+                route_id.clone(),
+                result,
+            ))
             .await;
+        if needs_details {
+            let details = backend.channel_details(&route_id).await;
+            let _ = tx
+                .send(AppEvent::ChannelDetailsLoaded(
+                    generation, route_id, details,
+                ))
+                .await;
+        }
     });
 }
 
@@ -2859,6 +2916,33 @@ fn switch_channel_tab(app: &mut App, forward: bool, tx: Sender<AppEvent>) {
         app.scroll_row = 0;
         fetch_channel(app, tx);
     }
+}
+
+fn switch_channel_server_chip(app: &mut App, forward: bool, tx: Sender<AppEvent>) {
+    if app.chips.is_empty() || app.is_loading {
+        return;
+    }
+    let next = if forward {
+        (app.active_chip_index + 1) % app.chips.len()
+    } else {
+        (app.active_chip_index + app.chips.len() - 1) % app.chips.len()
+    };
+    app.active_chip_index = next;
+    for (index, chip) in app.chips.iter_mut().enumerate() {
+        chip.active = index == next;
+    }
+    let Some(token) = app.chips[next].token.clone() else {
+        return;
+    };
+    app.selected_index = 0;
+    app.scroll_row = 0;
+    app.is_loading = true;
+    let backend = Arc::clone(&app.backend);
+    let generation = app.begin_feed_request();
+    tokio::spawn(async move {
+        let result = backend.continue_feed(&token).await;
+        let _ = tx.send(AppEvent::FeedLoaded(generation, result)).await;
+    });
 }
 
 fn execute_command(app: &mut App, tx: Sender<AppEvent>) {
@@ -3235,6 +3319,9 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                         route.tabs = page.tabs;
                     }
                     route.subscribed = page.subscribed;
+                    app.chips = page.feed.chips.clone();
+                    app.active_chip_index =
+                        app.chips.iter().position(|chip| chip.active).unwrap_or(0);
                     app.items = page.feed.items;
                     if let Some(id) = selected_id {
                         if let Some(index) = app.items.iter().position(|c| c.id() == id) {
@@ -3246,6 +3333,20 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                     app.status_text.clear();
                 }
                 Err(error) => app.status_text = feed_error_message(&error).into(),
+            }
+        }
+        AppEvent::ChannelDetailsLoaded(generation, id, result) => {
+            if generation != app.feed_generation {
+                return;
+            }
+            let Some(yute::app::DetailRoute::Channel(route)) = &mut app.detail_route else {
+                return;
+            };
+            if route.channel.id != id {
+                return;
+            }
+            if let Ok(details) = result {
+                route.details = Some(details);
             }
         }
         AppEvent::MixLoaded(generation, result) => {
@@ -6177,6 +6278,8 @@ mod feed_ui_tests {
             ],
             active: 0,
             subscribed: None,
+            details: None,
+            description_expanded: false,
             pages,
         })));
         let (tx, _) = channel(2);

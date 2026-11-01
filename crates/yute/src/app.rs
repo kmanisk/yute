@@ -110,6 +110,8 @@ pub struct ChannelState {
     pub tabs: Vec<crate::backend::models::ChannelLink>,
     pub active: usize,
     pub subscribed: Option<bool>,
+    pub details: Option<crate::backend::models::ChannelDetails>,
+    pub description_expanded: bool,
     pub pages: std::collections::HashMap<Option<String>, TabState>,
 }
 

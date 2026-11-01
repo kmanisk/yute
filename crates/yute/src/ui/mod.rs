@@ -163,16 +163,7 @@ pub fn prepare_viewport(app: &mut App, size: Rect) {
     area.height = area.height.saturating_sub(strip);
     let header = match app.screen {
         Screen::PlaylistView => 1,
-        Screen::ChannelView => match &app.detail_route {
-            Some(crate::app::DetailRoute::Channel(route)) => {
-                if route.tabs.is_empty() {
-                    1
-                } else {
-                    2
-                }
-            }
-            _ => 0,
-        },
+        Screen::ChannelView => channel::header_height(app, area.width),
         _ => 0,
     };
     area.y += header.min(area.height);

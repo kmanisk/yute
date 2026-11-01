@@ -363,3 +363,11 @@ pub struct ChannelPage {
     pub subscribed: Option<bool>,
     pub feed: FeedPage,
 }
+
+#[derive(Clone, Debug, Default)]
+pub struct ChannelDetails {
+    pub description: String,
+    pub video_count: Option<String>,
+    pub join_url: Option<String>,
+    pub notification_state: Option<String>,
+}

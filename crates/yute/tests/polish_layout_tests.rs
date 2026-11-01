@@ -76,6 +76,8 @@ fn shell_geometry_and_rendering_matrix() {
                     tabs: vec![],
                     active: 0,
                     subscribed: None,
+                    details: None,
+                    description_expanded: false,
                     pages: Default::default(),
                 }))),
                 Screen::PlaylistView => Some(DetailRoute::Playlist(playlist())),
@@ -461,6 +463,8 @@ fn strongest_shorts_hiding_still_allows_explicit_shorts_tabs() {
         }],
         active: 0,
         subscribed: None,
+        details: None,
+        description_expanded: false,
         pages: Default::default(),
     })));
     assert_eq!(app.filtered_items().len(), 30);

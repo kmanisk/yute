@@ -2226,6 +2226,118 @@ pub fn parse_channel_page(value: &Value, id: &str) -> crate::backend::models::Ch
     }
 }
 
+pub fn parse_channel_details(value: &Value) -> crate::backend::models::ChannelDetails {
+    use crate::backend::models::ChannelDetails;
+
+    fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+        match value {
+            Value::Object(map) => map
+                .get(key)
+                .or_else(|| map.values().find_map(|child| find(child, key))),
+            Value::Array(items) => items.iter().find_map(|child| find(child, key)),
+            _ => None,
+        }
+    }
+    fn collect_text(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for child in map.values() {
+                    let text = extract_text(child);
+                    if !text.is_empty() && text.len() < 160 && !out.contains(&text) {
+                        out.push(text);
+                    }
+                    collect_text(child, out);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect_text(item, out)),
+            _ => {}
+        }
+    }
+    fn join_url(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => {
+                let label = map
+                    .get("text")
+                    .or_else(|| map.get("label"))
+                    .or_else(|| map.get("buttonText"))
+                    .map(extract_text)
+                    .unwrap_or_default();
+                if label.eq_ignore_ascii_case("join")
+                    || label.to_ascii_lowercase().contains("membership")
+                {
+                    let url = find(value, "url").and_then(Value::as_str).or_else(|| {
+                        find(value, "webPageType")
+                            .and_then(|_| find(value, "url").and_then(Value::as_str))
+                    });
+                    if let Some(url) = url {
+                        return Some(
+                            if url.starts_with("http://") || url.starts_with("https://") {
+                                url.to_string()
+                            } else {
+                                format!(
+                                    "https://www.youtube.com{}",
+                                    if url.starts_with('/') {
+                                        url.to_string()
+                                    } else {
+                                        format!("/{url}")
+                                    }
+                                )
+                            },
+                        );
+                    }
+                }
+                map.values().find_map(join_url)
+            }
+            Value::Array(items) => items.iter().find_map(join_url),
+            _ => None,
+        }
+    }
+
+    let metadata = find(value, "channelMetadataRenderer").unwrap_or(&Value::Null);
+    let header = find(value, "c4TabbedHeaderRenderer")
+        .or_else(|| find(value, "pageHeaderRenderer"))
+        .or_else(|| find(value, "channelHeaderRenderer"))
+        .unwrap_or(&Value::Null);
+    let description = metadata
+        .get("description")
+        .or_else(|| header.get("description"))
+        .or_else(|| find(value, "descriptionText"))
+        .map(extract_text)
+        .unwrap_or_default();
+
+    let mut texts = Vec::new();
+    collect_text(header, &mut texts);
+    let video_count = texts
+        .iter()
+        .flat_map(|text| text.split(['•', '·']))
+        .map(str::trim)
+        .find(|text| {
+            let lower = text.to_ascii_lowercase();
+            lower.ends_with(" videos") || lower.ends_with(" video")
+        })
+        .map(str::to_string);
+    let notification_state =
+        find(value, "notificationPreferenceButtonRenderer").and_then(|renderer| {
+            renderer
+                .get("currentStateId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    renderer
+                        .get("tooltip")
+                        .map(extract_text)
+                        .filter(|s| !s.is_empty())
+                })
+        });
+
+    ChannelDetails {
+        description,
+        video_count,
+        join_url: join_url(value),
+        notification_state,
+    }
+}
+
 fn typed_live_state(value: &Value) -> LiveState {
     fn contains(value: &Value, predicate: fn(&str, &Value) -> bool) -> bool {
         match value {

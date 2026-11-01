@@ -939,3 +939,36 @@ fn membership_badges_survive_video_lockup_tile_and_playlist_shapes() {
         ]
     );
 }
+
+#[test]
+fn channel_details_extract_description_count_join_and_notification() {
+    use yute_core::backend::parse::parse_channel_details;
+    let fixture = serde_json::json!({
+        "metadata": {"channelMetadataRenderer": {
+            "description": "Science, engineering and space explained in Hindi."
+        }},
+        "header": {"c4TabbedHeaderRenderer": {
+            "subtitle": {"simpleText": "@science · 391K subscribers · 2.7K videos"},
+            "buttons": [
+                {"buttonRenderer": {
+                    "text": {"simpleText": "Join"},
+                    "navigationEndpoint": {"commandMetadata": {"webCommandMetadata": {"url": "/channel/UCfixture/join"}}}
+                }},
+                {"notificationPreferenceButtonRenderer": {
+                    "currentStateId": "SUBSCRIPTION_NOTIFICATION_STATE_ALL"
+                }}
+            ]
+        }}
+    });
+    let details = parse_channel_details(&fixture);
+    assert!(details.description.contains("space explained"));
+    assert_eq!(details.video_count.as_deref(), Some("2.7K videos"));
+    assert_eq!(
+        details.join_url.as_deref(),
+        Some("https://www.youtube.com/channel/UCfixture/join")
+    );
+    assert_eq!(
+        details.notification_state.as_deref(),
+        Some("SUBSCRIPTION_NOTIFICATION_STATE_ALL")
+    );
+}

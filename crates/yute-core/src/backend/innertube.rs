@@ -705,6 +705,12 @@ impl Backend for InnerTubeBackend {
         Ok(page)
     }
 
+    async fn channel_details(&self, id: &str) -> Result<crate::backend::models::ChannelDetails> {
+        let body = self.make_body(json!({ "browseId": id }));
+        let value = self.post_endpoint("browse", body).await?;
+        Ok(crate::backend::parse::parse_channel_details(&value))
+    }
+
     async fn live_chat(&self, token: &str) -> Result<ChatBatch> {
         let body = self.make_body(json!({
             "continuation": token

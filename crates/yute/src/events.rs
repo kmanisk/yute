@@ -30,6 +30,11 @@ pub enum AppEvent {
         String,
         anyhow::Result<crate::backend::models::ChannelPage>,
     ),
+    ChannelDetailsLoaded(
+        u64,
+        String,
+        anyhow::Result<crate::backend::models::ChannelDetails>,
+    ),
     WatchDataLoaded(String, anyhow::Result<WatchData>),
     WatchChannelLoaded(String, Option<crate::backend::models::ChannelCard>),
     SuggestionsLoaded(anyhow::Result<Vec<String>>),
