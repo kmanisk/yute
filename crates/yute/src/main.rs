@@ -3160,14 +3160,17 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                 app.thumbs.set_budget(app.config.thumbnails.cache_mb);
                 app.thumbs
                     .set_picker(yute::terminal::initial_picker(&app.config.general.graphics));
-                app.status_text =
-                    "Theme/config reloaded; backend or active-player changes: restart required"
-                        .into();
             }
-            Err(_) => {
+            Err(error) => {
                 yute_core::trace::duration("config_reload_rejected", Duration::ZERO, 1);
-                app.status_text =
-                    "Theme/config reload failed; previous state kept. Use :theme check".into()
+                let diagnostic = error.to_string();
+                let first = diagnostic.lines().next().unwrap_or("invalid theme");
+                app.status_text = if first.to_ascii_lowercase().contains("theme") {
+                    format!("Theme reload failed: {first}; previous theme retained")
+                } else {
+                    "Theme/config reload failed: invalid configuration; previous state retained"
+                        .into()
+                };
             }
         },
 
@@ -7348,6 +7351,7 @@ mod feed_ui_tests {
         config.general.theme = "gruvbox-light".into();
         let theme = yute::theme::Theme::load("gruvbox-light");
         let expected = theme.text;
+        app.status_text = "quiet".into();
         let (tx, _) = channel(16);
         handle_app_event(
             &mut app,
@@ -7357,6 +7361,10 @@ mod feed_ui_tests {
         assert_eq!(app.config.grid.columns, 4);
         assert_eq!(app.theme.text, expected);
         assert_eq!(app.selected_card().unwrap().id(), selected);
+        assert_eq!(
+            app.status_text, "quiet",
+            "successful theme reload must be silent"
+        );
         handle_app_event(
             &mut app,
             AppEvent::ConfigReloaded(Box::new(Err(anyhow::anyhow!("invalid theme")))),
@@ -7365,7 +7373,11 @@ mod feed_ui_tests {
         assert_eq!(app.config.general.theme, "gruvbox-light");
         assert_eq!(app.theme.text, expected);
         assert_eq!(app.selected_card().unwrap().id(), selected);
-        assert!(app.status_text.contains("previous state kept"));
+        assert!(
+            app.status_text.contains("previous theme retained")
+                || app.status_text.contains("previous state retained")
+        );
+        assert_eq!(app.status_text.lines().count(), 1);
     }
     #[tokio::test]
     async fn invalid_download_commands_and_channel_downloads_never_start_jobs() {
