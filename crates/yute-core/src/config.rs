@@ -62,6 +62,9 @@ pub struct UiConfig {
     /// Initial sidebar policy: show, hide, or restore the last explicit user state.
     #[serde(default = "default_sidebar_at_launch")]
     pub sidebar_at_launch: String,
+    /// Subscription channel strip: on, compact, or off.
+    #[serde(default = "default_subscriptions_strip")]
+    pub subscriptions_strip: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -689,6 +692,10 @@ fn default_scrolloff() -> u16 {
 fn default_sidebar_at_launch() -> String {
     "remember".into()
 }
+
+fn default_subscriptions_strip() -> String {
+    "on".into()
+}
 fn auto_mode() -> String {
     "auto".into()
 }
@@ -749,6 +756,7 @@ impl Default for UiConfig {
             sidebar_channels: false,
             scrolloff: default_scrolloff(),
             sidebar_at_launch: default_sidebar_at_launch(),
+            subscriptions_strip: default_subscriptions_strip(),
         }
     }
 }

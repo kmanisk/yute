@@ -1073,3 +1073,63 @@ fn navigation_cancels_avatar_metadata_and_retains_selection_on_resize() {
     app.transition(yute::app::Screen::Search, false);
     assert!(token.is_cancelled());
 }
+
+#[test]
+fn subscriptions_strip_handles_long_names_hindi_overflow_and_visibility() {
+    use yute::app::{Focus, Screen};
+    use yute::backend::models::ChannelCard;
+    let mut app = create_mock_app();
+    app.screen = Screen::Subscriptions;
+    app.focus = Focus::SubscriptionsStrip;
+    app.config.ui.subscriptions_strip = "on".into();
+    app.subscribed_channels = (0..52)
+        .map(|index| {
+            Card::Channel(ChannelCard {
+                id: format!("UC{index:022}"),
+                title: if index % 3 == 0 {
+                    format!("विज्ञान और तकनीक का बहुत लंबा चैनल {index}")
+                } else {
+                    format!("Extremely Long Science Technology Channel Name {index}")
+                },
+                handle: Some(format!("@channel{index}")),
+                subscribers: None,
+                avatar_url: None,
+                verified: false,
+            })
+        })
+        .collect();
+    app.subscriptions_strip_index = 18;
+    app.subscription_new_channels
+        .insert("UC0000000000000000000018".into());
+
+    let mut terminal = Terminal::new(TestBackend::new(135, 32)).unwrap();
+    terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+    let text = (0..32)
+        .map(|y| {
+            (0..135)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains('◀') && text.contains('▶'));
+    assert!(text.contains("Strip 19/53"));
+    assert!(!text.contains("Channel Name 17Extremely"));
+
+    app.terminal_height = 27;
+    assert_eq!(
+        yute::ui::subscription_strip::height(&app, ratatui::layout::Rect::new(0, 0, 135, 22)),
+        0
+    );
+    app.terminal_height = 32;
+    app.config.ui.subscriptions_strip = "compact".into();
+    assert_eq!(
+        yute::ui::subscription_strip::height(&app, ratatui::layout::Rect::new(0, 0, 135, 27)),
+        3
+    );
+    app.config.ui.subscriptions_strip = "off".into();
+    assert_eq!(
+        yute::ui::subscription_strip::height(&app, ratatui::layout::Rect::new(0, 0, 135, 27)),
+        0
+    );
+}

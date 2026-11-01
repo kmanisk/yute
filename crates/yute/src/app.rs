@@ -229,6 +229,11 @@ pub struct App {
     pub sidebar_expanded: bool,
     pub sidebar_index: usize,
     pub subscriptions_strip_index: usize,
+    pub subscription_filter_channel: Option<String>,
+    pub subscription_new_channels: HashSet<String>,
+    pub subscription_latest: std::collections::HashMap<String, String>,
+    pub subscription_seen: std::collections::HashMap<String, String>,
+    pub subscriptions_seen_loaded: bool,
     pub settings_index: usize,
     pub settings_group_focus: bool,
     pub settings_filtering: bool,
@@ -434,6 +439,11 @@ impl App {
             focus: Focus::Content,
             sidebar_index: 0,
             subscriptions_strip_index: 0,
+            subscription_filter_channel: None,
+            subscription_new_channels: Default::default(),
+            subscription_latest: Default::default(),
+            subscription_seen: Default::default(),
+            subscriptions_seen_loaded: false,
             settings_index: 0,
             settings_group_focus: false,
             settings_filtering: false,
@@ -646,6 +656,12 @@ r retry · :account",
         self.action_menu = None;
         self.home_pages.clear();
         self.subscribed_channels.clear();
+        self.subscription_filter_channel = None;
+        self.subscription_new_channels.clear();
+        self.subscription_latest.clear();
+        self.subscription_seen.clear();
+        self.subscriptions_seen_loaded = false;
+        self.subscriptions_strip_index = 0;
         self.channels_loaded = false;
         self.channels_loading = false;
         self.channels_error = None;
@@ -891,6 +907,13 @@ r retry · :account",
                     && matches!(c, Card::Video(v) if v.membership() != crate::backend::models::MembershipState::None)
                 {
                     return false;
+                }
+                if self.screen == Screen::Subscriptions {
+                    if let Some(channel_id) = self.subscription_filter_channel.as_deref() {
+                        if !matches!(c, Card::Video(v) if v.channel_id.as_deref() == Some(channel_id)) {
+                            return false;
+                        }
+                    }
                 }
                 let kind_matches = match filter_kind {
                     FilterKind::All => true,

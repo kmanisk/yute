@@ -996,6 +996,64 @@ async fn handle_key_event(
         return;
     }
 
+    if app.screen == Screen::Subscriptions {
+        if key.code == KeyCode::Esc && app.subscription_filter_channel.is_some() {
+            app.subscription_filter_channel = None;
+            app.selected_index = 0;
+            app.scroll_row = 0;
+            app.status_text = "Subscription channel filter cleared".into();
+            return;
+        }
+        if app.focus == Focus::SubscriptionsStrip {
+            let channel_count = app.subscribed_channels.len();
+            match key.code {
+                KeyCode::Char('h') | KeyCode::Left => {
+                    app.subscriptions_strip_index = app.subscriptions_strip_index.saturating_sub(1);
+                }
+                KeyCode::Char('l') | KeyCode::Right => {
+                    app.subscriptions_strip_index =
+                        (app.subscriptions_strip_index + 1).min(channel_count);
+                }
+                KeyCode::Char('j') | KeyCode::Down => app.focus = Focus::Content,
+                KeyCode::Char('k') | KeyCode::Up => {}
+                KeyCode::Esc => app.focus = Focus::Content,
+                KeyCode::Enter => {
+                    if app.subscriptions_strip_index == channel_count {
+                        app.subscription_filter_channel = None;
+                        app.focus = Focus::Content;
+                        load_subscribed_channels(app, tx, true);
+                    } else if let Some(card) = app
+                        .subscribed_channels
+                        .get(app.subscriptions_strip_index)
+                        .cloned()
+                    {
+                        if let Card::Channel(channel) = &card {
+                            mark_subscription_seen(app, &channel.id);
+                        }
+                        dispatch_open(app, yute::actions::activation(&card), tx);
+                    }
+                }
+                KeyCode::Char('S') => {
+                    if app.subscriptions_strip_index < channel_count {
+                        dispatch_command(app, yute::commands::Command::Subscribe(false), tx);
+                    }
+                }
+                KeyCode::Char(' ') => {
+                    if let Some(Card::Channel(channel)) =
+                        app.subscribed_channels.get(app.subscriptions_strip_index)
+                    {
+                        app.subscription_filter_channel = Some(channel.id.clone());
+                        app.selected_index = 0;
+                        app.scroll_row = 0;
+                        app.status_text = format!("Subscriptions: {}", channel.title);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+    }
+
     app.which_key = false;
     let in_watch = app.screen == Screen::Watch && app.focus != Focus::Sidebar;
     let Some((action, count)) = keymap.handle_key_with_config(key, in_watch, &app.config.keys)
@@ -1027,24 +1085,6 @@ async fn handle_key_event(
         }
         ensure_screen_loaded(app, tx);
         return;
-    }
-    if app.focus == Focus::SubscriptionsStrip && app.screen == Screen::Subscriptions {
-        match action {
-            Action::Up | Action::Left => {
-                app.subscriptions_strip_index = app.subscriptions_strip_index.saturating_sub(1);
-                return;
-            }
-            Action::Down | Action::Right => {
-                app.subscriptions_strip_index = (app.subscriptions_strip_index + 1)
-                    .min(app.subscribed_channels.len().saturating_sub(1));
-                return;
-            }
-            Action::Back => {
-                app.focus = Focus::Content;
-                return;
-            }
-            _ => {}
-        }
     }
     if app.screen == Screen::Watch
         && app.focus != Focus::Sidebar
@@ -1402,7 +1442,18 @@ async fn handle_key_event(
             }
             Action::ForceQuit => request_quit(app),
             Action::Up => {
-                if app.screen == Screen::ChannelView
+                if app.screen == Screen::Subscriptions
+                    && app.focus == Focus::Content
+                    && app.selected_index < grid_cols.max(1)
+                    && !app.subscribed_channels.is_empty()
+                    && app.config.ui.subscriptions_strip != "off"
+                    && app.terminal_height >= 28
+                {
+                    app.focus = Focus::SubscriptionsStrip;
+                    app.subscriptions_strip_index = app
+                        .subscriptions_strip_index
+                        .min(app.subscribed_channels.len());
+                } else if app.screen == Screen::ChannelView
                     && app.focus == Focus::Content
                     && app.selected_index < grid_cols.max(1)
                 {
@@ -3441,6 +3492,9 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                     }
                     let selected_id = app.selected_card().map(|c| c.id().to_string());
                     app.items = page.items.clone();
+                    if app.screen == Screen::Subscriptions {
+                        refresh_subscription_new_state(app);
+                    }
                     if let Some(id) = selected_id {
                         let index = app.filtered_cards().position(|c| c.id() == id);
                         if let Some(index) = index {
@@ -3968,6 +4022,100 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
     }
 }
 
+fn subscriptions_seen_path(app: &App) -> std::path::PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| yute::config::resolve_path("~/.local/state"))
+        .join("yute")
+        .join(format!(
+            "subscriptions-seen-{}.json",
+            app.account_store.cache_namespace()
+        ))
+}
+
+fn ensure_subscription_seen_loaded(app: &mut App) {
+    if app.subscriptions_seen_loaded {
+        return;
+    }
+    app.subscriptions_seen_loaded = true;
+    let path = subscriptions_seen_path(app);
+    if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(seen) =
+            serde_json::from_slice::<std::collections::HashMap<String, String>>(&bytes)
+        {
+            app.subscription_seen = seen;
+        }
+    }
+}
+
+fn persist_subscription_seen(app: &App) {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let path = subscriptions_seen_path(app);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .is_err()
+    {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(&app.subscription_seen) else {
+        return;
+    };
+    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let write = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)
+        .and_then(|mut file| {
+            use std::io::Write;
+            file.write_all(&bytes)?;
+            file.sync_all()
+        });
+    if write.is_ok() {
+        let _ = std::fs::rename(&temp, &path);
+    } else {
+        let _ = std::fs::remove_file(&temp);
+    }
+}
+
+fn refresh_subscription_new_state(app: &mut App) {
+    ensure_subscription_seen_loaded(app);
+    app.subscription_latest.clear();
+    for card in &app.items {
+        let Card::Video(video) = card else {
+            continue;
+        };
+        let Some(channel_id) = video.channel_id.as_ref() else {
+            continue;
+        };
+        app.subscription_latest
+            .entry(channel_id.clone())
+            .or_insert_with(|| video.id.clone());
+    }
+    app.subscription_new_channels = app
+        .subscription_latest
+        .iter()
+        .filter_map(|(channel_id, latest)| {
+            (app.subscription_seen.get(channel_id) != Some(latest)).then_some(channel_id.clone())
+        })
+        .collect();
+}
+
+fn mark_subscription_seen(app: &mut App, channel_id: &str) {
+    ensure_subscription_seen_loaded(app);
+    if let Some(latest) = app.subscription_latest.get(channel_id).cloned() {
+        app.subscription_seen.insert(channel_id.to_string(), latest);
+        app.subscription_new_channels.remove(channel_id);
+        persist_subscription_seen(app);
+    }
+}
+
 fn try_load_feed_cache(app: &mut App, key: &str) {
     if !app.items.is_empty() {
         return;
@@ -4014,6 +4162,9 @@ fn ensure_screen_loaded(app: &mut App, tx: Sender<AppEvent>) {
         }
         Screen::Subscriptions => {
             try_load_feed_cache(app, "feed_subs");
+            if !app.items.is_empty() {
+                refresh_subscription_new_state(app);
+            }
             if app.items.is_empty() {
                 app.is_loading = true;
                 app.status_text = "Loading Subscriptions...".to_string();
@@ -6200,10 +6351,10 @@ mod feed_ui_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mixed_entity_enter_routes_without_creating_a_player() {
-        use yute::backend::models::{ChannelCard, PlaylistCard};
+        use yute::backend::models::PlaylistCard;
         let (mut app, _) = app_and_cards();
         app.backend = Arc::new(yute::backend::BackendChain::new(vec![]));
-        app.items = vec![Card::Channel(ChannelCard {
+        app.items = vec![Card::Channel(yute::backend::models::ChannelCard {
             id: "UCfixture".into(),
             title: "Fixture Channel".into(),
             handle: None,
@@ -6292,6 +6443,117 @@ mod feed_ui_tests {
         assert_eq!(app.scroll_row, 3);
         assert_eq!(app.items.len(), 2);
         assert!(!app.is_loading);
+    }
+
+    #[tokio::test]
+    async fn subscriptions_strip_keys_filter_and_return_to_grid() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let (mut app, mut cards) = app_and_cards();
+        for (index, card) in cards.iter_mut().enumerate() {
+            if let Card::Video(video) = card {
+                video.channel_id = Some(if index % 2 == 0 { "UCa" } else { "UCb" }.into());
+            }
+        }
+        app.items = cards;
+        app.screen = Screen::Subscriptions;
+        app.terminal_height = 32;
+        app.config.ui.subscriptions_strip = "on".into();
+        app.subscribed_channels = vec![
+            Card::Channel(yute::backend::models::ChannelCard {
+                id: "UCa".into(),
+                title: "Alpha".into(),
+                handle: None,
+                subscribers: None,
+                avatar_url: None,
+                verified: false,
+            }),
+            Card::Channel(yute::backend::models::ChannelCard {
+                id: "UCb".into(),
+                title: "भारत विज्ञान".into(),
+                handle: None,
+                subscribers: None,
+                avatar_url: None,
+                verified: false,
+            }),
+        ];
+        app.focus = Focus::Content;
+        app.selected_index = 0;
+        app.rendered_columns = 2;
+        let (tx, _) = channel(16);
+        let mut keymap = KeymapState::new();
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.focus, Focus::SubscriptionsStrip);
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.subscriptions_strip_index, 1);
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.subscriptions_strip_index, 0);
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.subscription_filter_channel.as_deref(), Some("UCa"));
+        assert!(app.filtered_cards().all(
+            |card| matches!(card, Card::Video(video) if video.channel_id.as_deref() == Some("UCa"))
+        ));
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert!(app.subscription_filter_channel.is_none());
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            tx,
+        )
+        .await;
+        assert_eq!(app.focus, Focus::Content);
+    }
+
+    #[test]
+    fn subscriptions_new_dot_uses_latest_upload_vs_seen_state() {
+        let (mut app, mut cards) = app_and_cards();
+        let ids = ["UCa", "UCb", "UCa", "UCb"];
+        for (card, channel_id) in cards.iter_mut().zip(ids) {
+            if let Card::Video(video) = card {
+                video.channel_id = Some(channel_id.into());
+            }
+        }
+        app.items = cards;
+        app.subscriptions_seen_loaded = true;
+        app.subscription_seen.insert("UCa".into(), "video_0".into());
+        refresh_subscription_new_state(&mut app);
+        assert!(app.subscription_latest.contains_key("UCa"));
+        assert!(app.subscription_new_channels.contains("UCa"));
+        assert!(app.subscription_new_channels.contains("UCb"));
+        let latest = app.subscription_latest["UCa"].clone();
+        app.subscription_seen.insert("UCa".into(), latest);
+        refresh_subscription_new_state(&mut app);
+        assert!(!app.subscription_new_channels.contains("UCa"));
     }
 
     #[test]

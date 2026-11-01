@@ -26,14 +26,28 @@ pub fn render_statusbar(f: &mut Frame, app: &App, area: Rect) {
     } else {
         (app.selected_index + 1).min(count)
     };
-    let left = if matches!(
+    let left = if app.screen == crate::app::Screen::Subscriptions
+        && app.focus == Focus::SubscriptionsStrip
+    {
+        let total = app.subscribed_channels.len().saturating_add(1);
+        format!(
+            " Strip {}/{}",
+            (app.subscriptions_strip_index + 1).min(total),
+            total
+        )
+    } else if matches!(
         app.screen,
         crate::app::Screen::Watch | crate::app::Screen::Settings | crate::app::Screen::Accounts
     ) || count == 0
     {
         String::new()
     } else {
-        format!(" {pos}/{count}")
+        let pane = if app.screen == crate::app::Screen::Subscriptions {
+            "Feed "
+        } else {
+            ""
+        };
+        format!(" {pane}{pos}/{count}")
     };
     let state = if let Some(error) = &app.feed_error {
         error.as_str()

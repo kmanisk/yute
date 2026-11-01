@@ -53,6 +53,7 @@ pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Grid density", "auto chooses compact or dense from available terminal height; comfortable keeps the older four-text-line layout."),
     ("Card avatars", "auto shows channel avatars on wide cards outside Channel views; on/off forces the preference."),
     ("Members videos", "show keeps membership videos normal; dim de-emphasises them; hide removes them from feeds. :filter members still selects membership cards when visible."),
+    ("Subscriptions strip", "on uses a 3-4 row channel strip when space allows; compact fixes it to 3 rows; off hides it."),
 ];
 const RESOLUTIONS: &[&str] = &["480p", "720p", "1080p", "1440p", "2160p", "best"];
 const CACHE_SECONDS: &[u16] = &[10, 20, 30, 45, 60, 90, 120];
@@ -152,6 +153,7 @@ fn value(app: &App, index: usize) -> String {
             MembersVisibility::Hide => "hide",
         }
         .into(),
+        46 => app.config.ui.subscriptions_strip.clone(),
         _ => String::new(),
     }
 }
@@ -172,7 +174,7 @@ pub const GROUPS: [&str; 8] = [
 pub fn group(index: usize) -> usize {
     match index {
         3 | 41 => 1,
-        1 | 9..=17 | 32 | 38 | 42..=44 => 2,
+        1 | 9..=17 | 32 | 38 | 42..=44 | 46 => 2,
         7 | 45 => 3,
         39 | 40 => 4,
         18..=24 | 31 => 5,
@@ -199,7 +201,7 @@ pub fn indices(app: &App) -> Vec<usize> {
     if q.is_empty() && g == 2 {
         // Put the settings people use to control layout together at the top.
         const APPEARANCE_ORDER: &[usize] =
-            &[14, 42, 15, 16, 1, 43, 44, 11, 12, 13, 17, 9, 10, 32, 38];
+            &[14, 42, 46, 15, 16, 1, 43, 44, 11, 12, 13, 17, 9, 10, 32, 38];
         indices.sort_by_key(|i| {
             APPEARANCE_ORDER
                 .iter()
@@ -595,6 +597,15 @@ pub fn cycle_setting(app: &mut App, forward: bool) {
             app.selected_index = 0;
             app.scroll_row = 0;
         }
+        46 => {
+            app.config.ui.subscriptions_strip = step(
+                &["on", "compact", "off"],
+                &app.config.ui.subscriptions_strip.as_str(),
+                forward,
+            )
+            .into();
+        }
+
         _ => return,
     }
     if app.settings_index == 9 {
@@ -723,6 +734,12 @@ pub fn open_editor(app: &mut App) -> bool {
                 .map(str::to_string)
                 .collect(),
         ),
+        46 => Some(
+            ["on", "compact", "off"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
         _ => None,
     };
     if let Some(options) = choices {
@@ -839,6 +856,10 @@ fn apply_value(app: &mut App, setting: usize, value: &str) -> anyhow::Result<()>
             app.selected_index = 0;
             app.scroll_row = 0;
         }
+        46 => match value {
+            "on" | "compact" | "off" => app.config.ui.subscriptions_strip = value.into(),
+            _ => anyhow::bail!("Subscriptions strip must be on, compact or off"),
+        },
         _ => anyhow::bail!("This setting uses the toggle control"),
     }
     Ok(())
