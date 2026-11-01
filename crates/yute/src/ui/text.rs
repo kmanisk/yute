@@ -104,6 +104,20 @@ pub fn fill_title_rect(f: &mut ratatui::Frame, area: ratatui::layout::Rect, styl
     f.buffer_mut().set_style(area, style);
     TITLE_RECTS.with(|r| r.borrow_mut().push(area));
 }
+fn mark_forced_trailing(buffer: &mut ratatui::buffer::Buffer, x: u16, y: u16, width: u16) {
+    use ratatui::buffer::CellDiffOption;
+    for dx in 1..width {
+        let tx = x.saturating_add(dx);
+        if tx < buffer.area.right() {
+            // The lead ForcedWidth cell prevents these cells from being emitted
+            // in this frame. AlwaysUpdate is retained in the previous buffer so
+            // a later narrow/blank replacement differs and Ratatui emits an
+            // explicit clear for every trailing terminal column.
+            buffer[(tx, y)].set_diff_option(CellDiffOption::AlwaysUpdate);
+        }
+    }
+}
+
 /// Paint the entire title background separately from cluster placement.
 pub fn title(
     f: &mut ratatui::Frame,
@@ -119,12 +133,14 @@ pub fn title(
             if x + w > area.right() {
                 break;
             }
-            f.buffer_mut()[(x, area.y + row as u16)]
+            let y = area.y + row as u16;
+            f.buffer_mut()[(x, y)]
                 .set_symbol(g)
                 .set_style(style)
                 .set_diff_option(ratatui::buffer::CellDiffOption::ForcedWidth(
                     std::num::NonZeroU16::new(w).unwrap(),
                 ));
+            mark_forced_trailing(f.buffer_mut(), x, y, w);
             x += w;
         }
     }
@@ -134,34 +150,15 @@ pub fn title(
 /// clusters use raw anchors; ordinary text remains normal Ratatui diff output.
 pub fn position_risky(buffer: &mut ratatui::buffer::Buffer) {
     use ratatui::buffer::CellDiffOption;
-    TITLE_RECTS.with(|r| {
-        for area in r.borrow_mut().drain(..) {
-            for y in area.top()..area.bottom() {
-                let cell = &mut buffer[(area.x, y)];
-                let w = cell.cell_width().max(1);
-                let payload = format!(
-                    "\x1b[{};{}H{}\x1b[{};{}H{}\x1b[{};{}H",
-                    y + 1,
-                    area.x + 1,
-                    " ".repeat(area.width as usize),
-                    y + 1,
-                    area.x + 1,
-                    cell.symbol(),
-                    y + 1,
-                    area.x + w + 1
-                );
-                cell.set_symbol(&payload)
-                    .set_diff_option(CellDiffOption::ForcedWidth(
-                        std::num::NonZeroU16::new(w).unwrap(),
-                    ));
-            }
-        }
-    });
+    // Title backgrounds are already represented in Ratatui's buffer. Do not
+    // inject a raw whole-row clear here: that can erase unchanged cells outside
+    // a newly opened overlay, and Ratatui will legitimately skip repainting
+    // those unchanged cells. Risky clusters below are anchored individually.
+    TITLE_RECTS.with(|r| r.borrow_mut().clear());
     let right = buffer.area.right();
     for y in buffer.area.top()..buffer.area.bottom() {
         for x in buffer.area.left()..buffer.area.right() {
-            let cell = &mut buffer[(x, y)];
-            let s = cell.symbol();
+            let s = buffer[(x, y)].symbol().to_string();
             if s.contains('\x1b')
                 || !s.chars().any(|c| {
                     matches!(script(c), "hi" | "ta" | "bn" | "th" | "ar" | "he" | "emoji")
@@ -170,12 +167,14 @@ pub fn position_risky(buffer: &mut ratatui::buffer::Buffer) {
             {
                 continue;
             }
-            let w = cell.cell_width().max(1).min(right - x);
+            let w = buffer[(x, y)].cell_width().max(1).min(right - x);
             let symbol = format!("\x1b7\x1b[{};{}H{s}\x1b8\x1b[{w}C", y + 1, x + 1);
-            cell.set_symbol(&symbol)
+            buffer[(x, y)]
+                .set_symbol(&symbol)
                 .set_diff_option(CellDiffOption::ForcedWidth(
                     std::num::NonZeroU16::new(w).unwrap(),
                 ));
+            mark_forced_trailing(buffer, x, y, w);
         }
     }
 }
@@ -603,5 +602,19 @@ mod terminal_tests {
         position_risky(&mut b);
         assert!(b[(1, 0)].symbol().contains("\x1b[1;2H"));
         assert_eq!(b[(19, 0)].symbol(), "│");
+    }
+    #[test]
+    fn forced_width_trailing_cells_are_marked_for_future_clear() {
+        use ratatui::buffer::CellDiffOption;
+        let mut b = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 8, 1));
+        let mut frame_like = b.clone();
+        frame_like[(1, 0)]
+            .set_symbol("ज्ञा")
+            .set_diff_option(CellDiffOption::ForcedWidth(
+                std::num::NonZeroU16::new(2).unwrap(),
+            ));
+        mark_forced_trailing(&mut frame_like, 1, 0, 2);
+        assert_eq!(frame_like[(2, 0)].diff_option, CellDiffOption::AlwaysUpdate);
+        b[(2, 0)].set_symbol(" ");
     }
 }
