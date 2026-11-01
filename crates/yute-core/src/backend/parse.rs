@@ -53,6 +53,269 @@ pub fn extract_text(val: &Value) -> String {
     String::new()
 }
 
+fn looks_like_views(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains(" view")
+        || lower.ends_with("views")
+        || lower.contains(" watching")
+        || lower.ends_with("watching")
+}
+
+fn looks_like_published(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains(" ago")
+        || lower.starts_with("streamed ")
+        || lower.starts_with("premiered ")
+        || lower.starts_with("premieres ")
+        || lower.starts_with("scheduled ")
+        || lower.contains("premiere")
+}
+
+fn classify_video_metadata<'a>(
+    items: impl IntoIterator<Item = &'a str>,
+) -> (Option<String>, Option<String>) {
+    let mut views = None;
+    let mut published = None;
+    for item in items {
+        let item = item.trim();
+        if item.is_empty() || item.chars().all(|c| matches!(c, '•' | '·' | ' ' | '|')) {
+            continue;
+        }
+        if views.is_none() && looks_like_views(item) {
+            views = Some(item.to_string());
+            continue;
+        }
+        if published.is_none() && looks_like_published(item) {
+            published = Some(item.to_string());
+        }
+    }
+    (views, published)
+}
+
+fn accessibility_metadata(value: &Value) -> (Option<String>, Option<String>) {
+    fn collect(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    if matches!(
+                        key.as_str(),
+                        "accessibilityText" | "a11yLabel" | "accessibilityLabel"
+                    ) {
+                        if let Some(text) = child.as_str() {
+                            out.push(text.to_string());
+                        } else {
+                            let text = extract_text(child);
+                            if !text.is_empty() {
+                                out.push(text);
+                            }
+                        }
+                    } else if key == "accessibility" {
+                        if let Some(label) = child
+                            .pointer("/accessibilityData/label")
+                            .and_then(Value::as_str)
+                        {
+                            out.push(label.to_string());
+                        }
+                    }
+                    collect(child, out);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+            _ => {}
+        }
+    }
+    let mut labels = Vec::new();
+    collect(value, &mut labels);
+    let segments = labels.iter().flat_map(|label| {
+        label
+            .split([',', '•', '·', '|'])
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+    });
+    classify_video_metadata(segments)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RendererParseStats {
+    pub renderer: &'static str,
+    pub parsed: u64,
+    pub missing_identity: u64,
+    pub missing_title: u64,
+    pub unsupported_shape: u64,
+}
+
+struct AtomicRendererStats {
+    parsed: std::sync::atomic::AtomicU64,
+    missing_identity: std::sync::atomic::AtomicU64,
+    missing_title: std::sync::atomic::AtomicU64,
+    unsupported_shape: std::sync::atomic::AtomicU64,
+}
+impl AtomicRendererStats {
+    const fn new() -> Self {
+        use std::sync::atomic::AtomicU64;
+        Self {
+            parsed: AtomicU64::new(0),
+            missing_identity: AtomicU64::new(0),
+            missing_title: AtomicU64::new(0),
+            unsupported_shape: AtomicU64::new(0),
+        }
+    }
+    fn snapshot(&self, renderer: &'static str) -> RendererParseStats {
+        use std::sync::atomic::Ordering;
+        RendererParseStats {
+            renderer,
+            parsed: self.parsed.load(Ordering::Relaxed),
+            missing_identity: self.missing_identity.load(Ordering::Relaxed),
+            missing_title: self.missing_title.load(Ordering::Relaxed),
+            unsupported_shape: self.unsupported_shape.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RendererKind {
+    Video,
+    Lockup,
+    Tile,
+    Shorts,
+    Playlist,
+    Channel,
+}
+static VIDEO_STATS: AtomicRendererStats = AtomicRendererStats::new();
+static LOCKUP_STATS: AtomicRendererStats = AtomicRendererStats::new();
+static TILE_STATS: AtomicRendererStats = AtomicRendererStats::new();
+static SHORTS_STATS: AtomicRendererStats = AtomicRendererStats::new();
+static PLAYLIST_STATS: AtomicRendererStats = AtomicRendererStats::new();
+static CHANNEL_STATS: AtomicRendererStats = AtomicRendererStats::new();
+
+fn renderer_stats(kind: RendererKind) -> &'static AtomicRendererStats {
+    match kind {
+        RendererKind::Video => &VIDEO_STATS,
+        RendererKind::Lockup => &LOCKUP_STATS,
+        RendererKind::Tile => &TILE_STATS,
+        RendererKind::Shorts => &SHORTS_STATS,
+        RendererKind::Playlist => &PLAYLIST_STATS,
+        RendererKind::Channel => &CHANNEL_STATS,
+    }
+}
+
+fn record_renderer<T>(kind: RendererKind, value: &Value, result: Option<T>) -> Option<T> {
+    use std::sync::atomic::Ordering;
+    let stats = renderer_stats(kind);
+    if result.is_some() {
+        stats.parsed.fetch_add(1, Ordering::Relaxed);
+        return result;
+    }
+    let has_identity = [
+        "videoId",
+        "contentId",
+        "playlistId",
+        "channelId",
+        "entityId",
+    ]
+    .iter()
+    .any(|key| value.get(key).and_then(Value::as_str).is_some())
+        || value
+            .pointer("/onSelectCommand/watchEndpoint/videoId")
+            .is_some()
+        || value
+            .pointer("/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/videoId")
+            .is_some();
+    let has_title = value
+        .get("title")
+        .map(extract_text)
+        .is_some_and(|title| !title.is_empty())
+        || value
+            .pointer("/metadata/tileMetadataRenderer/title")
+            .map(extract_text)
+            .is_some_and(|title| !title.is_empty())
+        || value
+            .pointer("/metadata/lockupMetadataViewModel/title")
+            .map(extract_text)
+            .is_some_and(|title| !title.is_empty());
+    if !has_identity {
+        stats.missing_identity.fetch_add(1, Ordering::Relaxed);
+    } else if !has_title {
+        stats.missing_title.fetch_add(1, Ordering::Relaxed);
+    } else {
+        stats.unsupported_shape.fetch_add(1, Ordering::Relaxed);
+    }
+    result
+}
+
+pub fn parse_diagnostics() -> Vec<RendererParseStats> {
+    [
+        ("video", &VIDEO_STATS),
+        ("lockup", &LOCKUP_STATS),
+        ("tile", &TILE_STATS),
+        ("shorts", &SHORTS_STATS),
+        ("playlist", &PLAYLIST_STATS),
+        ("channel", &CHANNEL_STATS),
+    ]
+    .into_iter()
+    .map(|(name, stats)| stats.snapshot(name))
+    .collect()
+}
+
+fn trace_parse_diagnostics() {
+    if !crate::trace::enabled() {
+        return;
+    }
+    use std::time::Duration;
+    for stats in parse_diagnostics() {
+        let (parsed_metric, identity_metric, title_metric, shape_metric) = match stats.renderer {
+            "video" => (
+                "parse_video_parsed",
+                "parse_video_missing_identity",
+                "parse_video_missing_title",
+                "parse_video_unsupported_shape",
+            ),
+            "lockup" => (
+                "parse_lockup_parsed",
+                "parse_lockup_missing_identity",
+                "parse_lockup_missing_title",
+                "parse_lockup_unsupported_shape",
+            ),
+            "tile" => (
+                "parse_tile_parsed",
+                "parse_tile_missing_identity",
+                "parse_tile_missing_title",
+                "parse_tile_unsupported_shape",
+            ),
+            "shorts" => (
+                "parse_shorts_parsed",
+                "parse_shorts_missing_identity",
+                "parse_shorts_missing_title",
+                "parse_shorts_unsupported_shape",
+            ),
+            "playlist" => (
+                "parse_playlist_parsed",
+                "parse_playlist_missing_identity",
+                "parse_playlist_missing_title",
+                "parse_playlist_unsupported_shape",
+            ),
+            _ => (
+                "parse_channel_parsed",
+                "parse_channel_missing_identity",
+                "parse_channel_missing_title",
+                "parse_channel_unsupported_shape",
+            ),
+        };
+        crate::trace::duration(parsed_metric, Duration::ZERO, stats.parsed as usize);
+        crate::trace::duration(
+            identity_metric,
+            Duration::ZERO,
+            stats.missing_identity as usize,
+        );
+        crate::trace::duration(title_metric, Duration::ZERO, stats.missing_title as usize);
+        crate::trace::duration(
+            shape_metric,
+            Duration::ZERO,
+            stats.unsupported_shape as usize,
+        );
+    }
+}
+
 fn thumbnail_source(sources: &[Value]) -> Option<&Value> {
     let valid = |value: &&Value| {
         value
@@ -193,10 +456,20 @@ pub fn parse_video_renderer(v: &Value) -> Option<VideoCard> {
         .or_else(|| v.get("viewCountText"))
         .map(extract_text)
         .filter(|s| !s.is_empty());
-    let published = v
+    let mut published = v
         .get("publishedTimeText")
         .map(extract_text)
         .filter(|s| !s.is_empty());
+    let mut views = views;
+    if views.is_none() || published.is_none() {
+        let (a11y_views, a11y_published) = accessibility_metadata(v);
+        if views.is_none() {
+            views = a11y_views;
+        }
+        if published.is_none() {
+            published = a11y_published;
+        }
+    }
 
     let mut thumb_url = v
         .get("thumbnail")
@@ -432,6 +705,16 @@ pub fn parse_lockup_view_model(v: &Value) -> Option<Card> {
             .or_else(|| v.pointer("/onTap/innertubeCommand/watchEndpoint/startTimeSeconds"))
             .and_then(|s| s.as_u64());
 
+        let (mut views, mut published) = classify_video_metadata(stats.iter().map(String::as_str));
+        if views.is_none() || published.is_none() {
+            let (a11y_views, a11y_published) = accessibility_metadata(v);
+            if views.is_none() {
+                views = a11y_views;
+            }
+            if published.is_none() {
+                published = a11y_published;
+            }
+        }
         Some(Card::Video(VideoCard {
             id,
             title,
@@ -439,12 +722,8 @@ pub fn parse_lockup_view_model(v: &Value) -> Option<Card> {
             channel_id: find_channel_browse_id(meta).map(str::to_string),
             verified: false,
             duration,
-            views: stats.first().cloned(),
-            published: if stats.len() > 1 {
-                Some(stats[1].clone())
-            } else {
-                None
-            },
+            views,
+            published,
             thumb_url,
             progress_pct,
             live: typed_live_state(v),
@@ -708,8 +987,6 @@ pub fn parse_tile_renderer(v: &Value) -> Option<Card> {
             .or_else(|| meta_items.first().cloned())
             .unwrap_or_default();
 
-        let mut views = None;
-        let mut published = None;
         let start_idx = if v
             .pointer("/metadata/tileMetadataRenderer/userName")
             .is_some()
@@ -718,38 +995,15 @@ pub fn parse_tile_renderer(v: &Value) -> Option<Card> {
         } else {
             1
         };
-        for item in meta_items
-            .iter()
-            .skip(start_idx)
-            .filter(|s| !s.chars().all(|c| matches!(c, '•' | '·' | ' ' | '|')))
-        {
-            if (item.contains("view")
-                || item.contains("watching")
-                || item.ends_with('M')
-                || item.ends_with('K')
-                || item.ends_with('B'))
-                && views.is_none()
-            {
-                views = Some(item.clone());
-                continue;
-            }
-            if (item.contains("ago")
-                || item.contains("Streamed")
-                || item.contains("Premier")
-                || item.contains("year")
-                || item.contains("month")
-                || item.contains("day")
-                || item.contains("hour")
-                || item.contains("minute"))
-                && published.is_none()
-            {
-                published = Some(item.clone());
-                continue;
-            }
+        let (mut views, mut published) =
+            classify_video_metadata(meta_items.iter().skip(start_idx).map(String::as_str));
+        if views.is_none() || published.is_none() {
+            let (a11y_views, a11y_published) = accessibility_metadata(v);
             if views.is_none() {
-                views = Some(item.clone());
-            } else if published.is_none() {
-                published = Some(item.clone());
+                views = a11y_views;
+            }
+            if published.is_none() {
+                published = a11y_published;
             }
         }
 
@@ -808,79 +1062,80 @@ pub fn parse_card(val: &Value) -> Option<Card> {
     if let Some(rich) = val.get("richItemRenderer") {
         return parse_card(rich.get("content")?);
     }
-    if let Some(tr) = val.get("tileRenderer") {
-        return parse_tile_renderer(tr);
+    if let Some(node) = val.get("tileRenderer") {
+        return record_renderer(RendererKind::Tile, node, parse_tile_renderer(node));
     }
-    if let Some(vr) = val.get("videoRenderer") {
-        return parse_video_renderer(vr).map(Card::Video);
+    for key in [
+        "videoRenderer",
+        "playlistPanelVideoRenderer",
+        "compactVideoRenderer",
+        "gridVideoRenderer",
+        "pivotVideoRenderer",
+        "tvMusicVideoRenderer",
+    ] {
+        if let Some(node) = val.get(key) {
+            return record_renderer(
+                RendererKind::Video,
+                node,
+                parse_video_renderer(node).map(Card::Video),
+            );
+        }
     }
-    if let Some(video) = val.get("playlistPanelVideoRenderer") {
-        return parse_video_renderer(video).map(Card::Video);
+    if let Some(node) = val.get("lockupViewModel") {
+        return record_renderer(RendererKind::Lockup, node, parse_lockup_view_model(node));
     }
-    if let Some(cvr) = val.get("compactVideoRenderer") {
-        return parse_video_renderer(cvr).map(Card::Video);
+    if let Some(node) = val.get("shortsLockupViewModel") {
+        return record_renderer(
+            RendererKind::Shorts,
+            node,
+            parse_shorts_lockup_view_model(node),
+        );
     }
-    if let Some(gvr) = val.get("gridVideoRenderer") {
-        return parse_video_renderer(gvr).map(Card::Video);
+    if let Some(node) = val.get("reelItemRenderer") {
+        return record_renderer(RendererKind::Shorts, node, parse_reel_item_renderer(node));
     }
-    if let Some(pvr) = val.get("pivotVideoRenderer") {
-        return parse_video_renderer(pvr).map(Card::Video);
+    for key in [
+        "playlistRenderer",
+        "gridPlaylistRenderer",
+        "pivotPlaylistRenderer",
+        "compactPlaylistRenderer",
+        "radioRenderer",
+        "gridRadioRenderer",
+        "pivotRadioRenderer",
+        "compactRadioRenderer",
+    ] {
+        if let Some(node) = val.get(key) {
+            return record_renderer(
+                RendererKind::Playlist,
+                node,
+                parse_playlist_renderer(node).map(Card::Playlist),
+            );
+        }
     }
-    if let Some(tmvr) = val.get("tvMusicVideoRenderer") {
-        return parse_video_renderer(tmvr).map(Card::Video);
-    }
-    if let Some(lvm) = val.get("lockupViewModel") {
-        return parse_lockup_view_model(lvm);
-    }
-    if let Some(slvm) = val.get("shortsLockupViewModel") {
-        return parse_shorts_lockup_view_model(slvm);
-    }
-    if let Some(rir) = val.get("reelItemRenderer") {
-        return parse_reel_item_renderer(rir);
-    }
-    if let Some(pr) = val.get("playlistRenderer") {
-        return parse_playlist_renderer(pr).map(Card::Playlist);
-    }
-    if let Some(gpr) = val.get("gridPlaylistRenderer") {
-        return parse_playlist_renderer(gpr).map(Card::Playlist);
-    }
-    if let Some(ppr) = val.get("pivotPlaylistRenderer") {
-        return parse_playlist_renderer(ppr).map(Card::Playlist);
-    }
-    if let Some(cpr) = val.get("compactPlaylistRenderer") {
-        return parse_playlist_renderer(cpr).map(Card::Playlist);
-    }
-    if let Some(rr) = val.get("radioRenderer") {
-        return parse_playlist_renderer(rr).map(Card::Playlist);
-    }
-    if let Some(grr) = val.get("gridRadioRenderer") {
-        return parse_playlist_renderer(grr).map(Card::Playlist);
-    }
-    if let Some(prr) = val.get("pivotRadioRenderer") {
-        return parse_playlist_renderer(prr).map(Card::Playlist);
-    }
-    if let Some(crr) = val.get("compactRadioRenderer") {
-        return parse_playlist_renderer(crr).map(Card::Playlist);
-    }
-    if let Some(cr) = val
+    if let Some(node) = val
         .get("channelRenderer")
         .or_else(|| val.get("gridChannelRenderer"))
         .or_else(|| val.get("pivotChannelRenderer"))
         .or_else(|| val.get("compactChannelRenderer"))
     {
-        let id = cr.get("channelId").and_then(|s| s.as_str())?.to_string();
-        let title = extract_text(cr.get("title")?);
-        let subscribers = cr.get("subscriberCountText").map(extract_text);
-        let avatar = extract_best_thumbnail(cr);
-        let avatar_url = (!avatar.is_empty()).then_some(avatar);
-        return Some(Card::Channel(ChannelCard {
-            id,
-            title,
-            handle: None,
-            subscribers,
-            avatar_url,
-            verified: false,
-        }));
+        let result = (|| {
+            let id = node.get("channelId").and_then(Value::as_str)?.to_string();
+            let title = extract_text(node.get("title")?);
+            if title.is_empty() {
+                return None;
+            }
+            let subscribers = node.get("subscriberCountText").map(extract_text);
+            let avatar = extract_best_thumbnail(node);
+            Some(Card::Channel(ChannelCard {
+                id,
+                title,
+                handle: None,
+                subscribers,
+                avatar_url: (!avatar.is_empty()).then_some(avatar),
+                verified: false,
+            }))
+        })();
+        return record_renderer(RendererKind::Channel, node, result);
     }
     None
 }
@@ -1061,6 +1316,7 @@ pub fn parse_feed_page(val: &Value) -> FeedPage {
     let mut items = Vec::new();
     walk_and_collect_cards(val, &mut items);
     let continuation = parse_continuation(val);
+    trace_parse_diagnostics();
 
     FeedPage {
         chips,

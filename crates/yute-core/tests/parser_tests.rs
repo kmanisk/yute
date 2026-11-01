@@ -810,3 +810,87 @@ fn chapters_keep_renderer_timestamps_and_localized_titles() {
         vec![(0, "परिचय".into()), (20, "Details".into())]
     );
 }
+
+#[test]
+fn metadata_variants_preserve_views_age_live_and_schedule() {
+    use yute_core::backend::parse::parse_card;
+
+    let cases = [
+        serde_json::json!({"videoRenderer":{
+            "videoId":"home1234567","title":{"simpleText":"Home"},
+            "ownerText":{"simpleText":"Channel"},"shortViewCountText":{"simpleText":"31M views"},
+            "accessibility":{"accessibilityData":{"label":"Home, Channel, 31M views, 1 month ago"}}
+        }}),
+        serde_json::json!({"lockupViewModel":{
+            "contentId":"search12345","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata":{"lockupMetadataViewModel":{"title":{"content":"Search"},"metadataRows":[
+                {"metadataParts":[{"text":{"content":"Channel"}}]},
+                {"metadataParts":[{"text":{"content":"657K views"}}]}
+            ]}},
+            "accessibilityText":"Search, Channel, 657K views, 2 days ago"
+        }}),
+        serde_json::json!({"tileRenderer":{
+            "onSelectCommand":{"watchEndpoint":{"videoId":"subs1234567"}},
+            "header":{"tileHeaderRenderer":{"title":{"simpleText":"Subscriptions"}}},
+            "metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Subscriptions"},"userName":{"simpleText":"Channel"},
+                "lines":[{"lineRenderer":{"items":[{"lineItemRenderer":{"text":{"simpleText":"176K views"}}}]}}]}},
+            "accessibilityText":"Subscriptions, Channel, 176K views, 3 weeks ago"
+        }}),
+        serde_json::json!({"videoRenderer":{
+            "videoId":"live1234567","title":{"simpleText":"Live"},"ownerText":{"simpleText":"Channel"},
+            "viewCountText":{"simpleText":"38 watching"},"badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]
+        }}),
+        serde_json::json!({"tileRenderer":{
+            "contentType":"TILE_CONTENT_TYPE_UPCOMING","onSelectCommand":{"watchEndpoint":{"videoId":"prem1234567"}},
+            "header":{"tileHeaderRenderer":{"title":{"simpleText":"Premiere"}}},
+            "metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Premiere"},"userName":{"simpleText":"Channel"},
+                "lines":[{"lineRenderer":{"items":[{"lineItemRenderer":{"text":{"simpleText":"Premieres in 2 hours"}}}]}}]}},
+            "isUpcoming":true
+        }}),
+        serde_json::json!({"playlistPanelVideoRenderer":{
+            "videoId":"play1234567","title":{"simpleText":"Playlist item"},"longBylineText":{"simpleText":"Channel"},
+            "viewCountText":{"simpleText":"471M views"},"publishedTimeText":{"simpleText":"17 years ago"}
+        }}),
+    ];
+
+    let cards = cases.iter().map(parse_card).collect::<Vec<_>>();
+    for card in &cards {
+        assert!(
+            card.is_some(),
+            "sanitised metadata renderer must not be dropped"
+        );
+    }
+    let video = |index: usize| match cards[index].as_ref().unwrap() {
+        Card::Video(video) => video,
+        _ => panic!("video expected"),
+    };
+    assert_eq!(video(0).views.as_deref(), Some("31M views"));
+    assert_eq!(video(0).published.as_deref(), Some("1 month ago"));
+    assert_eq!(video(1).views.as_deref(), Some("657K views"));
+    assert_eq!(video(1).published.as_deref(), Some("2 days ago"));
+    assert_eq!(video(2).views.as_deref(), Some("176K views"));
+    assert_eq!(video(2).published.as_deref(), Some("3 weeks ago"));
+    assert_eq!(video(3).views.as_deref(), Some("38 watching"));
+    assert_eq!(video(3).live, LiveState::Live);
+    assert_eq!(video(4).live, LiveState::Upcoming);
+    assert_eq!(
+        video(4).metadata().scheduled_start,
+        Some("Premieres in 2 hours")
+    );
+    assert_eq!(video(5).views.as_deref(), Some("471M views"));
+    assert_eq!(video(5).published.as_deref(), Some("17 years ago"));
+}
+
+#[test]
+fn recognised_renderer_parse_drops_are_counted_by_reason() {
+    use yute_core::backend::parse::{parse_card, parse_diagnostics};
+    let before = parse_diagnostics();
+    assert!(parse_card(&serde_json::json!({
+        "videoRenderer":{"title":{"simpleText":"Missing identity"}}
+    }))
+    .is_none());
+    let after = parse_diagnostics();
+    let before_video = before.iter().find(|s| s.renderer == "video").unwrap();
+    let after_video = after.iter().find(|s| s.renderer == "video").unwrap();
+    assert!(after_video.missing_identity >= before_video.missing_identity + 1);
+}

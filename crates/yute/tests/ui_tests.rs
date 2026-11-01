@@ -667,7 +667,7 @@ fn test_meta_line_formatting_priority() {
     let shorts_text: String = shorts.into_iter().map(|s| s.content.to_string()).collect();
     assert_eq!(shorts_text, "500K views");
 
-    // Medium width drops published age first before dropping views
+    // Medium width drops/truncates channel first and preserves views + age.
     let medium = format_meta_line(
         "VeryLongChannelNameHere",
         false,
@@ -678,7 +678,7 @@ fn test_meta_line_formatting_priority() {
     );
     let med_text: String = medium.into_iter().map(|s| s.content.to_string()).collect();
     assert!(med_text.contains("10K views"));
-    assert!(!med_text.contains("5 hours ago"));
+    assert!(med_text.contains("5 hours ago"));
 
     // Narrow width truncates channel without cutting numbers/words mid-way
     let narrow = format_meta_line("SuperLongChannelName", false, None, None, 10, style);

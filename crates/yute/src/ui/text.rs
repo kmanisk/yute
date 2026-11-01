@@ -386,125 +386,57 @@ pub fn format_meta_line(
     } else {
         channel.trim()
     };
-
-    let v_mark = if verified { " [v]" } else { "" };
+    let verified_mark = if verified { " [v]" } else { "" };
     let compact = views.map(compact_views);
-    let views_str = compact
+    let views = compact
         .as_deref()
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty());
-    let pub_str = published
-        .map(|p| p.trim())
-        .filter(|p| !p.is_empty() && !p.chars().all(|c| matches!(c, '•' | '·' | ' ' | '|')));
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let published = published.map(str::trim).filter(|value| {
+        !value.is_empty() && !value.chars().all(|c| matches!(c, '•' | '·' | ' ' | '|'))
+    });
 
-    // Priority:
-    // 1. All fields if fit
-    // 2. Truncate channel with ellipsis (if channel can have >= 6 chars)
-    // 3. Drop published (age)
-    // 4. Drop views
-    // 5. Truncate channel only
-
-    let build_spans = |chan: &str, has_views: bool, has_pub: bool| -> Vec<Span<'static>> {
-        let mut spans = Vec::new();
-        if !chan.is_empty() {
-            spans.push(Span::styled(format!("{chan}{v_mark}"), secondary_style));
-        }
-        if has_views {
-            if let Some(vw) = views_str {
-                if !spans.is_empty() {
-                    spans.push(Span::styled(" · ", secondary_style));
-                }
-                spans.push(Span::styled(vw.to_string(), secondary_style));
-            }
-        }
-        if has_pub {
-            if let Some(pb) = pub_str {
-                if !spans.is_empty() {
-                    spans.push(Span::styled(" · ", secondary_style));
-                }
-                spans.push(Span::styled(pb.to_string(), secondary_style));
-            }
-        }
-        spans
+    let metadata = [views, published]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let channel_label = if clean_channel.is_empty() {
+        String::new()
+    } else {
+        format!("{clean_channel}{verified_mark}")
     };
 
-    let calc_width = |chan: &str, has_views: bool, has_pub: bool| -> usize {
-        let mut w = 0;
-        if !chan.is_empty() {
-            w += chan.width() + v_mark.width();
-        }
-        if has_views {
-            if let Some(vw) = views_str {
-                if w > 0 {
-                    w += 3;
-                } // " · "
-                w += vw.width();
+    // Views and publication age are authoritative card metadata. Never discard
+    // either merely to preserve the channel label: truncate the channel first,
+    // then remove it entirely if necessary. Only when the metadata itself is
+    // wider than the row do we truncate the complete metadata string.
+    let text = if metadata.is_empty() {
+        truncate_str(&channel_label, max_width)
+    } else if channel_label.is_empty() {
+        truncate_str(&metadata, max_width)
+    } else {
+        let separator_width = 3usize;
+        let needed = channel_label.width() + separator_width + metadata.width();
+        if needed <= max_width {
+            format!("{channel_label} · {metadata}")
+        } else {
+            let channel_budget =
+                max_width.saturating_sub(metadata.width().saturating_add(separator_width));
+            if channel_budget >= 2 {
+                let short_channel = truncate_str(&channel_label, channel_budget);
+                format!("{short_channel} · {metadata}")
+            } else {
+                truncate_str(&metadata, max_width)
             }
         }
-        if has_pub {
-            if let Some(pb) = pub_str {
-                if w > 0 {
-                    w += 3;
-                } // " · "
-                w += pb.width();
-            }
-        }
-        w
     };
 
-    // Try full line with views & published
-    let full_w = calc_width(clean_channel, views_str.is_some(), pub_str.is_some());
-    if full_w <= max_width {
-        return build_spans(clean_channel, views_str.is_some(), pub_str.is_some());
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Span::styled(text, secondary_style)]
     }
-
-    // Try truncating channel while keeping views & published (only if views or pub exist)
-    if (views_str.is_some() || pub_str.is_some()) && !clean_channel.is_empty() {
-        let fixed_views_pub = calc_width("", views_str.is_some(), pub_str.is_some());
-        let avail_for_chan = max_width.saturating_sub(fixed_views_pub + 3 + v_mark.width());
-        if avail_for_chan >= 6 {
-            let truncated_chan = truncate_str(clean_channel, avail_for_chan);
-            return build_spans(&truncated_chan, views_str.is_some(), pub_str.is_some());
-        }
-    }
-
-    // Drop published (age), keep views
-    if views_str.is_some() {
-        let w_views = calc_width(clean_channel, true, false);
-        if w_views <= max_width {
-            return build_spans(clean_channel, true, false);
-        }
-        let fixed_views = calc_width("", true, false);
-        let avail_chan = max_width.saturating_sub(fixed_views + 3 + v_mark.width());
-        if avail_chan >= 6 && !clean_channel.is_empty() {
-            let truncated_chan = truncate_str(clean_channel, avail_chan);
-            return build_spans(&truncated_chan, true, false);
-        }
-    }
-
-    // Drop views, keep only channel
-    if !clean_channel.is_empty() {
-        let chan_w = clean_channel.width() + v_mark.width();
-        if chan_w <= max_width {
-            return build_spans(clean_channel, false, false);
-        }
-        let avail_chan = max_width.saturating_sub(v_mark.width());
-        let truncated_chan = truncate_str(clean_channel, avail_chan);
-        return build_spans(&truncated_chan, false, false);
-    }
-
-    // If channel was empty (e.g. Shorts), show views · age or views alone
-    if views_str.is_some() && pub_str.is_some() {
-        let w = calc_width("", true, true);
-        if w <= max_width {
-            return build_spans("", true, true);
-        }
-    }
-    if views_str.is_some() {
-        return build_spans("", true, false);
-    }
-
-    Vec::new()
 }
 
 pub fn truncate_str(s: &str, max_width: usize) -> String {

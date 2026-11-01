@@ -25,7 +25,33 @@ pub struct VideoCard {
     pub resume_time_sec: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct VideoMetadataRef<'a> {
+    pub views: Option<&'a str>,
+    pub published: Option<&'a str>,
+    pub live_state: &'a LiveState,
+    pub scheduled_start: Option<&'a str>,
+    pub badges: &'a [String],
+}
+
 impl VideoCard {
+    /// Structured view over card metadata without changing the serialized card
+    /// shape. Upcoming cards reuse YouTube's published/schedule text as the
+    /// scheduled-start label when the renderer supplied one.
+    pub fn metadata(&self) -> VideoMetadataRef<'_> {
+        VideoMetadataRef {
+            views: self.views.as_deref(),
+            published: self.published.as_deref(),
+            live_state: &self.live,
+            scheduled_start: if self.live == LiveState::Upcoming {
+                self.published.as_deref()
+            } else {
+                None
+            },
+            badges: &self.badges,
+        }
+    }
+
     pub fn resolved_resume_sec(&self) -> Option<u64> {
         if let Some(sec) = self.resume_time_sec {
             if sec > 5 {

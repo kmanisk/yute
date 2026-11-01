@@ -4245,7 +4245,8 @@ fn maybe_load_card_metadata(app: &mut App, tx: Sender<AppEvent>) {
         .take(app.rendered_columns.saturating_mul(app.rendered_rows))
         .filter_map(|card| match card {
             Card::Video(video)
-                if video.views.is_none() && !app.metadata_attempted.contains(&video.id) =>
+                if (video.views.is_none() || video.published.is_none())
+                    && !app.metadata_attempted.contains(&video.id) =>
             {
                 Some(video.id.clone())
             }
@@ -5694,6 +5695,31 @@ mod feed_ui_tests {
             ));
         }
         assert!(!app.player.is_alive());
+    }
+
+    #[tokio::test]
+    async fn missing_age_alone_queues_visible_metadata_lookup() {
+        let (mut app, mut cards) = app_and_cards();
+        app.screen = Screen::Home;
+        for card in &mut cards {
+            if let Card::Video(video) = card {
+                video.views = Some("10K views".into());
+                video.published = None;
+            }
+        }
+        app.items = cards;
+        app.backend = Arc::new(yute::backend::BackendChain::new(vec![]));
+        app.rendered_columns = 2;
+        app.rendered_rows = 1;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        maybe_load_card_metadata(&mut app, tx);
+        assert_eq!(app.metadata_pending.len(), 2);
+        for _ in 0..2 {
+            assert!(matches!(
+                rx.recv().await,
+                Some(AppEvent::CardMetadataLoaded(_, _, None))
+            ));
+        }
     }
 
     #[test]

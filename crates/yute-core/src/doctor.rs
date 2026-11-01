@@ -249,38 +249,67 @@ pub async fn run(config: &Config) -> Vec<Check> {
             format!("HTTP {}: request rejected", response.status().as_u16()),
         ),
         Ok(response) => match response.json::<serde_json::Value>().await {
-            Ok(body) if body.get("error").is_some() => Check::new(
-                "InnerTube/session",
-                Status::Failure,
-                "API error in HTTP success response; body suppressed",
-            ),
-            Ok(body)
-                if body
+            Ok(body) => {
+                // Parse the same redacted-in-output response so `doctor` reports
+                // renderer coverage counters without issuing another request.
+                let _ = crate::backend::parse::parse_feed_page(&body);
+                if body.get("error").is_some() {
+                    Check::new(
+                        "InnerTube/session",
+                        Status::Failure,
+                        "API error in HTTP success response; body suppressed",
+                    )
+                } else if body
                     .pointer("/responseContext/mainAppWebResponseContext/loggedOut")
                     .and_then(|v| v.as_bool())
                     == Some(true)
-                    && auth.access_token.is_some() =>
-            {
-                Check::new(
-                    "InnerTube/session",
-                    Status::Failure,
-                    "server reports logged out; re-login required",
-                )
-            }
-            Ok(_) => Check::new(
-                "InnerTube/session",
-                Status::Ok,
-                if auth.access_token.is_some() {
-                    "JSON request accepted; identity/feed access still needs manual QA"
+                    && auth.access_token.is_some()
+                {
+                    Check::new(
+                        "InnerTube/session",
+                        Status::Failure,
+                        "server reports logged out; re-login required",
+                    )
                 } else {
-                    "anonymous JSON request accepted; no token to validate"
-                },
-            ),
+                    Check::new(
+                        "InnerTube/session",
+                        Status::Ok,
+                        if auth.access_token.is_some() {
+                            "JSON request accepted; identity/feed access still needs manual QA"
+                        } else {
+                            "anonymous JSON request accepted; no token to validate"
+                        },
+                    )
+                }
+            }
             Err(error) => Check::new("InnerTube/session", Status::Failure, network_error(&error)),
         },
         Err(error) => Check::new("InnerTube/session", Status::Failure, network_error(&error)),
     };
     checks.push(check);
+    let parser_detail = crate::backend::parse::parse_diagnostics()
+        .into_iter()
+        .map(|stats| {
+            format!(
+                "{} parsed={} skipped(identity={},title={},shape={})",
+                stats.renderer,
+                stats.parsed,
+                stats.missing_identity,
+                stats.missing_title,
+                stats.unsupported_shape
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    checks.push(Check::new(
+        "renderer parser counters",
+        Status::Ok,
+        if parser_detail.is_empty() {
+            "no renderer samples parsed".into()
+        } else {
+            parser_detail
+        },
+    ));
     checks.push(directory("config directory", &crate::config::config_dir()));
     checks.push(directory("cache directory", &crate::config::cache_dir()));
     checks.push(directory(
