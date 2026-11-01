@@ -253,6 +253,7 @@ pub struct App {
     pub search_suggestions: Vec<String>,
     pub suggestion_index: Option<usize>,
     pub cmd_input: String,
+    pub search_history: crate::commands::History,
     pub command_history: crate::commands::History,
     pub completion_base: Option<String>,
     pub completion_index: usize,
@@ -383,6 +384,10 @@ impl App {
             "hide" => false,
             _ => config.grid.sidebar_expanded,
         };
+        let (search_history, command_history) = crate::commands::load_histories(
+            &account_store.cache_namespace(),
+            config.search.remember,
+        );
         Self {
             cell_w_px,
             cell_h_px,
@@ -463,7 +468,8 @@ impl App {
             search_suggestions: Vec::new(),
             suggestion_index: None,
             cmd_input: String::new(),
-            command_history: Default::default(),
+            search_history,
+            command_history,
             completion_base: None,
             completion_index: 0,
             command_help: None,
@@ -702,6 +708,10 @@ r retry · :account",
         self.active_account_index = index;
         self.account_name = self.accounts[index].name.clone();
         self.account_handle = self.accounts[index].handle.clone();
+        (self.search_history, self.command_history) = crate::commands::load_histories(
+            &self.account_store.cache_namespace(),
+            self.config.search.remember,
+        );
         self.account_initial = self.accounts[index].initial.clone();
         self.config.backend.auth = if index == 0 { "guest" } else { "tv_oauth" }.into();
         self.auth_generation

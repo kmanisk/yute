@@ -592,6 +592,7 @@ fn handle_command_input(app: &mut App, key: crossterm::event::KeyEvent, tx: Send
         }
         KeyCode::Backspace if app.cmd_input.is_empty() => {
             app.focus = Focus::Content;
+            app.command_history.reset();
             app.completion_base = None;
             app.input_cursor = None;
         }
@@ -616,6 +617,28 @@ fn handle_command_input(app: &mut App, key: crossterm::event::KeyEvent, tx: Send
             app.input_cursor = None;
             app.command_history.reset();
         }
+        KeyCode::Up | KeyCode::Char('p') if key.code == KeyCode::Up || ctrl => {
+            if key.code == KeyCode::Up && app.completion_base.is_some() && !choices.is_empty() {
+                app.completion_index = (app.completion_index + choices.len() - 1) % choices.len();
+                app.cmd_input = choices[app.completion_index].clone();
+            } else {
+                app.cmd_input = app.command_history.previous(&app.cmd_input);
+                app.completion_base = None;
+                app.completion_index = 0;
+            }
+            app.input_cursor = None;
+        }
+        KeyCode::Down | KeyCode::Char('n') if key.code == KeyCode::Down || ctrl => {
+            if key.code == KeyCode::Down && app.completion_base.is_some() && !choices.is_empty() {
+                app.completion_index = (app.completion_index + 1) % choices.len();
+                app.cmd_input = choices[app.completion_index].clone();
+            } else {
+                app.cmd_input = app.command_history.next_entry();
+                app.completion_base = None;
+                app.completion_index = 0;
+            }
+            app.input_cursor = None;
+        }
         KeyCode::Char('r' | 's') if ctrl => {
             app.cmd_input = if key.code == KeyCode::Char('r') {
                 app.command_history.previous(&app.cmd_input)
@@ -626,28 +649,9 @@ fn handle_command_input(app: &mut App, key: crossterm::event::KeyEvent, tx: Send
             app.completion_index = 0;
             app.input_cursor = None;
         }
-        KeyCode::Up
-        | KeyCode::Down
-        | KeyCode::Tab
-        | KeyCode::BackTab
-        | KeyCode::Char('n' | 'p')
-            if !matches!(key.code, KeyCode::Char(_)) || ctrl =>
-        {
-            if choices.is_empty()
-                || (app.cmd_input.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down))
-            {
-                app.cmd_input = if key.code == KeyCode::Up {
-                    app.command_history.previous(&app.cmd_input)
-                } else if key.code == KeyCode::Down {
-                    app.command_history.next_entry()
-                } else {
-                    app.cmd_input.clone()
-                };
-            } else {
-                let previous = matches!(
-                    key.code,
-                    KeyCode::Up | KeyCode::BackTab | KeyCode::Char('p')
-                );
+        KeyCode::Tab | KeyCode::BackTab => {
+            if !choices.is_empty() {
+                let previous = key.code == KeyCode::BackTab;
                 let started = app.completion_base.is_some();
                 app.completion_base
                     .get_or_insert_with(|| app.cmd_input.clone());
@@ -658,13 +662,12 @@ fn handle_command_input(app: &mut App, key: crossterm::event::KeyEvent, tx: Send
                 } else {
                     0
                 };
-                if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-                    app.cmd_input = choices[app.completion_index].clone();
-                }
+                app.cmd_input = choices[app.completion_index].clone();
             }
             app.input_cursor = None;
         }
         _ => {
+            app.command_history.reset();
             edit_input(app, key);
         }
     }
@@ -839,9 +842,6 @@ async fn handle_key_event(
         handle_command_input(app, key, tx);
         return;
     }
-    if app.focus == Focus::SearchInput && edit_input(app, key) {
-        return;
-    }
     if app.confirming_logout {
         app.confirming_logout = false;
         if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
@@ -936,15 +936,39 @@ async fn handle_key_event(
         return;
     }
     if app.focus == Focus::SearchInput {
+        use crossterm::event::KeyModifiers;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
+            KeyCode::Esc => {
+                app.focus = Focus::Content;
+                app.search_input.clear();
+                app.search_history.reset();
+                app.input_cursor = None;
+            }
+            KeyCode::Up | KeyCode::Char('p') if key.code == KeyCode::Up || ctrl => {
+                app.search_input = app.search_history.previous(&app.search_input);
+                app.suggestion_index = None;
+                app.input_cursor = None;
+            }
+            KeyCode::Down | KeyCode::Char('n') if key.code == KeyCode::Down || ctrl => {
+                app.search_input = app.search_history.next_entry();
+                app.suggestion_index = None;
+                app.input_cursor = None;
+            }
+            KeyCode::Delete if app.search_history.is_browsing() => {
+                if app.search_history.remove_current() {
+                    app.search_input.clear();
+                    persist_histories(app);
+                }
+                app.input_cursor = None;
+            }
             KeyCode::Enter => {
-                let query = app
-                    .suggestion_index
-                    .and_then(|i| app.search_suggestions.get(i))
-                    .cloned()
-                    .unwrap_or_else(|| app.search_input.trim().to_string());
+                let query = app.search_input.trim().to_string();
                 if !query.is_empty() {
+                    app.search_history.record(&query);
+                    persist_histories(app);
                     app.focus = Focus::Content;
+                    app.search_input.clear();
                     if app.screen == Screen::ChannelView {
                         app.filter_text = query.clone();
                         app.selected_index = 0;
@@ -955,43 +979,10 @@ async fn handle_key_event(
                     }
                 }
             }
-            KeyCode::Esc => app.focus = Focus::Content,
-            KeyCode::Backspace => {
-                app.search_input.pop();
-                app.suggestion_index = None;
+            _ => {
+                app.search_history.reset();
+                edit_input(app, key);
             }
-            KeyCode::Up if !app.search_suggestions.is_empty() => {
-                app.suggestion_index = Some(app.suggestion_index.unwrap_or(0).saturating_sub(1))
-            }
-            KeyCode::Down if !app.search_suggestions.is_empty() => {
-                app.suggestion_index = Some(
-                    (app.suggestion_index.map_or(0, |i| i + 1))
-                        .min(app.search_suggestions.len() - 1),
-                )
-            }
-            KeyCode::Char('u')
-                if key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
-                app.search_input.clear()
-            }
-            KeyCode::Char('w')
-                if key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
-                delete_word(&mut app.search_input)
-            }
-            KeyCode::Char(c)
-                if !key.modifiers.intersects(
-                    crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::ALT,
-                ) =>
-            {
-                app.search_input.push(c);
-                app.suggestion_index = None;
-            }
-            _ => {}
         }
         return;
     }
@@ -3001,6 +2992,7 @@ fn execute_command(app: &mut App, tx: Sender<AppEvent>) {
     match yute::commands::parse(&input) {
         Ok(command) => {
             app.command_history.record(&input);
+            persist_histories(app);
             dispatch_command(app, command, tx);
         }
         Err(error) => app.status_text = error,
@@ -4998,6 +4990,10 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
                 "start-anonymous" => app.config.general.start_anonymous = bool_value(&value),
                 "autoplay" => app.config.playback.autoplay = bool_value(&value),
                 "history-sync" => app.config.playback.mark_watched = bool_value(&value),
+                "search-remember" => {
+                    app.config.search.remember = bool_value(&value);
+                    persist_histories(app);
+                }
                 "osd-bar" => app.config.playback.osd_bar = bool_value(&value),
                 "user-mpv-config" => app.config.playback.use_user_mpv_config = bool_value(&value),
                 "cache-seconds" => {
@@ -5187,6 +5183,8 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
             });
         }
         Command::Search(query) => {
+            app.search_history.record(&query);
+            persist_histories(app);
             app.music_bias_disabled = false;
             app.transition(Screen::Search, true);
             app.search_query = query.clone();
@@ -5486,6 +5484,19 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
                 Focus::Content
             };
             persist_sidebar_state(app);
+        }
+        Command::HistoryClear(target) => {
+            match target.as_str() {
+                "search" => app.search_history.clear(),
+                "command" => app.command_history.clear(),
+                "all" => {
+                    app.search_history.clear();
+                    app.command_history.clear();
+                }
+                _ => unreachable!(),
+            }
+            persist_histories(app);
+            app.status_text = format!("Cleared {target} history");
         }
         Command::Help(topic) => match yute::commands::help(topic.as_deref()) {
             Ok(text) => app.command_help = Some(text),
@@ -5798,6 +5809,15 @@ fn delete_word(input: &mut String) {
         .find(|(_, ch)| ch.is_whitespace())
         .map_or(0, |(index, ch)| index + ch.len_utf8());
     input.truncate(end);
+}
+
+fn persist_histories(app: &App) {
+    let _ = yute::commands::save_histories(
+        &app.account_store.cache_namespace(),
+        &app.search_history,
+        &app.command_history,
+        app.config.search.remember,
+    );
 }
 
 fn feed_cache_key(app: &App, key: &str) -> String {
@@ -6289,6 +6309,134 @@ mod feed_ui_tests {
             tx,
         );
         assert_eq!(app.focus, Focus::Content);
+    }
+
+    #[tokio::test]
+    async fn search_and_command_history_cycle_prefix_restore_and_escape() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let (mut app, _) = app_and_cards();
+        app.search_history.clear();
+        app.command_history.clear();
+        app.search_history.record("coding");
+        app.search_history.record("gaming");
+        app.search_history.record("game dev");
+        app.focus = Focus::SearchInput;
+        app.search_input.clear();
+        let (tx, _) = channel(16);
+        let mut keymap = KeymapState::new();
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.search_input, "game dev");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.search_input, "gaming");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.search_input, "game dev");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.search_input, "");
+
+        app.search_input = "gam".into();
+        app.search_history.reset();
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.search_input, "game dev");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.search_input, "gaming");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.search_input, "game dev");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.search_input, "gam");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.focus, Focus::Content);
+        assert_eq!(app.search_history.len(), 3);
+
+        app.command_history.record("filter rust");
+        app.command_history.record("filter ruby");
+        app.focus = Focus::CommandLine;
+        app.cmd_input = "filter r".into();
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.cmd_input, "filter ruby");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.cmd_input, "filter rust");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.cmd_input, "filter ruby");
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            tx,
+        )
+        .await;
+        assert_eq!(app.cmd_input, "filter r");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

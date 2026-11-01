@@ -54,6 +54,7 @@ pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Card avatars", "auto shows channel avatars on wide cards outside Channel views; on/off forces the preference."),
     ("Members videos", "show keeps membership videos normal; dim de-emphasises them; hide removes them from feeds. :filter members still selects membership cards when visible."),
     ("Subscriptions strip", "on uses a 3-4 row channel strip when space allows; compact fixes it to 3 rows; off hides it."),
+    ("Remember searches", "Persist up to 200 deduplicated search queries per account in the XDG state directory."),
 ];
 const RESOLUTIONS: &[&str] = &["480p", "720p", "1080p", "1440p", "2160p", "best"];
 const CACHE_SECONDS: &[u16] = &[10, 20, 30, 45, 60, 90, 120];
@@ -154,6 +155,7 @@ fn value(app: &App, index: usize) -> String {
         }
         .into(),
         46 => app.config.ui.subscriptions_strip.clone(),
+        47 => toggle(app.config.search.remember),
         _ => String::new(),
     }
 }
@@ -176,7 +178,7 @@ pub fn group(index: usize) -> usize {
         3 | 41 => 1,
         1 | 9..=17 | 32 | 38 | 42..=44 | 46 => 2,
         7 | 45 => 3,
-        39 | 40 => 4,
+        39 | 40 | 47 => 4,
         18..=24 | 31 => 5,
         33..=37 => 6,
         8 => 7,
@@ -605,6 +607,7 @@ pub fn cycle_setting(app: &mut App, forward: bool) {
             )
             .into();
         }
+        47 => app.config.search.remember = !app.config.search.remember,
 
         _ => return,
     }

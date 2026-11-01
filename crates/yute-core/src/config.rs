@@ -458,6 +458,16 @@ pub fn config_dir() -> PathBuf {
     }
 }
 
+pub fn state_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME") {
+        PathBuf::from(xdg).join("yute")
+    } else if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home).join(".local/state/yute")
+    } else {
+        PathBuf::from(".local/state/yute")
+    }
+}
+
 pub fn cache_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
         PathBuf::from(xdg).join("yute")
@@ -767,12 +777,14 @@ pub struct SearchConfig {
     pub music_bias: String,
     pub music_words: Vec<String>,
     pub mixes: bool,
+    pub remember: bool,
 }
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             music_bias: "auto".into(),
             mixes: false,
+            remember: true,
             music_words: [
                 "song",
                 "songs",

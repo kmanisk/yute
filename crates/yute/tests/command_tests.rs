@@ -117,20 +117,51 @@ fn completion_and_aliases_are_unambiguous() {
     );
 }
 #[test]
-fn session_history_preserves_draft_and_is_bounded() {
+fn session_history_preserves_draft_prefix_dedupes_and_is_bounded() {
     let mut history = History::default();
     assert_eq!(history.previous("draft"), "draft");
-    for i in 0..120 {
+    for i in 0..240 {
         history.record(&format!("search {i}"));
     }
-    assert_eq!(history.previous("draft"), "search 119");
-    assert_eq!(history.previous("ignored"), "search 118");
-    assert_eq!(history.next_entry(), "search 119");
-    assert_eq!(history.next_entry(), "draft");
-    for _ in 0..200 {
-        history.previous("ignored");
-    }
-    assert_eq!(history.previous("ignored"), "search 20");
+    assert_eq!(history.len(), 200);
+    assert_eq!(history.previous(""), "search 239");
+    assert_eq!(history.previous("ignored"), "search 238");
+    assert_eq!(history.next_entry(), "search 239");
+    assert_eq!(history.next_entry(), "");
+    assert_eq!(history.previous("draft"), "draft");
+    history.record("search 200");
+    assert_eq!(history.previous("search 2"), "search 200");
+    assert_eq!(history.previous("ignored"), "search 239");
+    assert_eq!(history.next_entry(), "search 200");
+    assert_eq!(history.next_entry(), "search 2");
+    history.record("search 200");
+    assert_eq!(history.previous(""), "search 200");
+}
+
+#[test]
+fn persistent_histories_round_trip_and_are_isolated_by_namespace() {
+    let suffix = format!(
+        "test-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("history")
+    );
+    let a = format!("{suffix}-a");
+    let b = format!("{suffix}-b");
+    let mut search = History::default();
+    let mut command = History::default();
+    search.record("coding");
+    search.record("gaming");
+    command.record("history");
+    commands::save_histories(&a, &search, &command, true).unwrap();
+    let (mut loaded_search, mut loaded_command) = commands::load_histories(&a, true);
+    assert_eq!(loaded_search.previous(""), "gaming");
+    assert_eq!(loaded_search.previous("ignored"), "coding");
+    assert_eq!(loaded_command.previous(""), "history");
+    let (other_search, other_command) = commands::load_histories(&b, true);
+    assert!(other_search.is_empty());
+    assert!(other_command.is_empty());
+    let _ = std::fs::remove_file(commands::history_path(&a));
+    let _ = std::fs::remove_file(commands::history_path(&b));
 }
 #[test]
 fn command_help_and_keyboard_help_are_separate() {

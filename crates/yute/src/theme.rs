@@ -229,6 +229,7 @@ impl Theme {
             "badge_members".into(),
             Style::default()
                 .fg(Color::Green)
+                .bg(Color::Reset)
                 .add_modifier(Modifier::BOLD),
         );
         Self::from_styles(styles)

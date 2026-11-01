@@ -302,7 +302,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     statusbar::render_statusbar(f, app, status_area);
 
     // Render command line popup if focused
-    if app.which_key || app.focus == Focus::CommandLine || app.command_help.is_some() {
+    if app.which_key
+        || matches!(app.focus, Focus::CommandLine | Focus::SearchInput)
+        || app.command_help.is_some()
+    {
         cmdline::render_cmdline(f, app);
     }
 

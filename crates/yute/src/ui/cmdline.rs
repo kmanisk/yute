@@ -86,6 +86,19 @@ pub fn popup_area(app: &App, area: Rect) -> Option<Rect> {
             height,
         ));
     }
+    if app.focus == Focus::SearchInput
+        && (app.search_input.is_empty() || app.search_history.is_browsing())
+        && !app.search_history.is_empty()
+    {
+        let height =
+            (app.search_history.len().min(7) as u16 + 2).min(area.height.saturating_sub(2));
+        return Some(Rect::new(
+            area.x + 1,
+            area.bottom().saturating_sub(height + 1),
+            area.width.saturating_sub(2).min(80),
+            height,
+        ));
+    }
     if app.focus != Focus::CommandLine || app.cmd_input.is_empty() {
         return None;
     }
@@ -134,6 +147,45 @@ pub fn render_cmdline(f: &mut Frame, app: &App) {
                 .style(app.theme.style("text").bg(app.theme.surface)),
             rect,
         );
+        return;
+    }
+    if app.focus == Focus::SearchInput
+        && (app.search_input.is_empty() || app.search_history.is_browsing())
+        && !app.search_history.is_empty()
+    {
+        let Some(rect) = app.overlay_area else {
+            return;
+        };
+        f.render_widget(Clear, rect);
+        let block = Block::default()
+            .title(" Recent searches · Delete removes ")
+            .borders(Borders::ALL)
+            .border_style(app.theme.style("accent"))
+            .style(Style::default().bg(app.theme.surface));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        let len = app.search_history.len();
+        let selected = app.search_history.selected_index();
+        let lines = app
+            .search_history
+            .entries()
+            .rev()
+            .take(inner.height as usize)
+            .enumerate()
+            .map(|(rev, entry)| {
+                let index = len.saturating_sub(1 + rev);
+                let style = if selected == Some(index) {
+                    app.theme.style("selection").add_modifier(Modifier::BOLD)
+                } else {
+                    app.theme.style("text")
+                };
+                Line::from(Span::styled(
+                    super::text::truncate_str(entry, inner.width as usize),
+                    style,
+                ))
+            })
+            .collect::<Vec<_>>();
+        f.render_widget(Paragraph::new(lines), inner);
         return;
     }
     if app.focus != Focus::CommandLine || app.cmd_input.is_empty() {

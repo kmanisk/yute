@@ -1,6 +1,7 @@
 //! Small command registry shared by parsing, completion and command help.
 use crate::app::Screen;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -45,6 +46,7 @@ pub enum Command {
     Download(String),
     Sidebar(Option<bool>),
     Help(Option<String>),
+    HistoryClear(String),
     Quit(bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -208,7 +210,7 @@ fn set_command(args: &str) -> Result<Command, String> {
             _ => return Err("emoji must be auto|keep|strip".into()),
         },
         "sidebar-channels" | "start-anonymous" | "autoplay" | "history-sync" | "osd-bar"
-        | "user-mpv-config" => match value {
+        | "user-mpv-config" | "search-remember" => match value {
             "on" | "off" | "true" | "false" | "yes" | "no" => {}
             _ => return Err(format!("{key} must be on|off")),
         },
@@ -245,7 +247,7 @@ pub static REGISTRY: &[Spec] = &[
     Spec { name:"quality", aliases:&[], usage:"quality [480p|720p|1080p|1440p|2160p|best]", description:"Show quality or reload the active stream at its current position with a new limit.", parse:|a| match a { "" => Ok(Command::Quality(None)), "480"|"480p"|"720"|"720p"|"1080"|"1080p"|"1440"|"1440p"|"2160"|"2160p"|"4k"|"best" => Ok(Command::Quality(Some(if a=="4k" {"2160p".into()} else if a.chars().all(|c|c.is_ascii_digit()) {format!("{a}p")} else {a.into()}))), _=> Err("Usage: :quality 480p|720p|1080p|1440p|2160p|best".into()) } },
     Spec { name:"home", aliases:&[], usage:"home", description:"Open Home.", parse:|a| no_args(a,Command::Navigate(Screen::Home)) },
     Spec { name:"subscriptions", aliases:&["subs"], usage:"subscriptions", description:"Open the subscriptions feed.", parse:|a| no_args(a,Command::Navigate(Screen::Subscriptions)) },
-    Spec { name:"history", aliases:&[], usage:"history", description:"Open account watch history.", parse:|a| no_args(a,Command::Navigate(Screen::History)) },
+    Spec { name:"history", aliases:&[], usage:"history [clear search|command|all]", description:"Open account watch history, or clear persisted input history.", parse:|a| match a {""=>Ok(Command::Navigate(Screen::History)), "clear search"=>Ok(Command::HistoryClear("search".into())), "clear command"=>Ok(Command::HistoryClear("command".into())), "clear all"=>Ok(Command::HistoryClear("all".into())), _=>Err("Usage: :history [clear search|command|all]".into())} },
     Spec { name:"watch-later", aliases:&["wl"], usage:"watch-later", description:"Open YouTube Watch Later. Mutations are unavailable.", parse:|a| library(a,Screen::WatchLater) },
     Spec { name:"liked", aliases:&[], usage:"liked", description:"Open liked videos.", parse:|a| no_args(a,Command::Navigate(Screen::Liked)) },
     Spec { name:"playlists", aliases:&[], usage:"playlists", description:"Open your library playlists.", parse:|a| no_args(a,Command::Navigate(Screen::Playlists)) },
@@ -415,6 +417,8 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
         ("set start-anonymous", &["on", "off"]),
         ("set autoplay", &["on", "off"]),
         ("set history-sync", &["on", "off"]),
+        ("set search-remember", &["on", "off"]),
+        ("history clear", &["search", "command", "all"]),
         ("set osd-bar", &["on", "off"]),
         ("set user-mpv-config", &["on", "off"]),
         ("copy", &["url", "title", "channel"]),
@@ -485,48 +489,151 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct History {
     entries: VecDeque<String>,
     cursor: Option<usize>,
     draft: String,
+    prefix: String,
 }
 impl History {
+    pub const LIMIT: usize = 200;
     pub fn record(&mut self, input: &str) {
         let input = input.trim();
-        if !input.is_empty() && self.entries.back().is_none_or(|s| s != input) {
-            if self.entries.len() == 100 {
-                self.entries.pop_front();
-            }
-            self.entries.push_back(input.into());
+        if input.is_empty() {
+            self.reset();
+            return;
+        }
+        self.entries.retain(|entry| entry != input);
+        self.entries.push_back(input.into());
+        while self.entries.len() > Self::LIMIT {
+            self.entries.pop_front();
         }
         self.reset();
     }
     pub fn reset(&mut self) {
         self.cursor = None;
         self.draft.clear();
+        self.prefix.clear();
     }
     pub fn previous(&mut self, current: &str) -> String {
         if self.entries.is_empty() {
             return current.into();
         }
-        let i = if let Some(i) = self.cursor {
-            i.saturating_sub(1)
+        let end = if let Some(i) = self.cursor {
+            i
         } else {
             self.draft = current.into();
-            self.entries.len() - 1
+            self.prefix = current.into();
+            self.entries.len()
         };
-        self.cursor = Some(i);
-        self.entries[i].clone()
+        if let Some(i) = (0..end)
+            .rev()
+            .find(|i| self.entries[*i].starts_with(&self.prefix))
+        {
+            self.cursor = Some(i);
+            return self.entries[i].clone();
+        }
+        self.cursor
+            .map(|i| self.entries[i].clone())
+            .unwrap_or_else(|| current.into())
     }
     pub fn next_entry(&mut self) -> String {
-        if let Some(i) = self.cursor {
-            if i + 1 < self.entries.len() {
-                self.cursor = Some(i + 1);
-                return self.entries[i + 1].clone();
-            }
+        let Some(i) = self.cursor else {
+            return self.draft.clone();
+        };
+        if let Some(next) =
+            (i + 1..self.entries.len()).find(|j| self.entries[*j].starts_with(&self.prefix))
+        {
+            self.cursor = Some(next);
+            return self.entries[next].clone();
         }
         self.cursor = None;
         self.draft.clone()
     }
+    pub fn entries(&self) -> impl DoubleEndedIterator<Item = &str> {
+        self.entries.iter().map(String::as_str)
+    }
+    pub fn selected_index(&self) -> Option<usize> {
+        self.cursor
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    pub fn is_browsing(&self) -> bool {
+        self.cursor.is_some()
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.reset();
+    }
+    pub fn remove_current(&mut self) -> bool {
+        let Some(index) = self.cursor.take() else {
+            return false;
+        };
+        self.entries.remove(index);
+        self.draft.clear();
+        self.prefix.clear();
+        true
+    }
+    pub fn from_entries(entries: impl IntoIterator<Item = String>) -> Self {
+        let mut history = Self::default();
+        for entry in entries {
+            history.record(&entry);
+        }
+        history.reset();
+        history
+    }
+    fn owned_entries(&self) -> Vec<String> {
+        self.entries.iter().cloned().collect()
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct HistoryFile {
+    search: Vec<String>,
+    command: Vec<String>,
+}
+
+pub fn history_path(namespace: &str) -> PathBuf {
+    yute_core::config::state_dir().join(format!("history-{namespace}.json"))
+}
+
+pub fn load_histories(namespace: &str, remember_search: bool) -> (History, History) {
+    let data = std::fs::read(history_path(namespace))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HistoryFile>(&bytes).ok())
+        .unwrap_or_default();
+    let search = if remember_search {
+        History::from_entries(data.search)
+    } else {
+        History::default()
+    };
+    (search, History::from_entries(data.command))
+}
+
+pub fn save_histories(
+    namespace: &str,
+    search: &History,
+    command: &History,
+    remember_search: bool,
+) -> std::io::Result<()> {
+    let dir = yute_core::config::state_dir();
+    std::fs::create_dir_all(&dir)?;
+    let target = history_path(namespace);
+    let tmp = dir.join(format!(".history-{namespace}-{}.tmp", std::process::id()));
+    let payload = HistoryFile {
+        search: if remember_search {
+            search.owned_entries()
+        } else {
+            vec![]
+        },
+        command: command.owned_entries(),
+    };
+    let bytes = serde_json::to_vec(&payload).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(tmp, target)
 }
