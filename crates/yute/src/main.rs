@@ -567,11 +567,9 @@ fn handle_account_picker(app: &mut App, key: crossterm::event::KeyEvent, tx: Sen
             app.account_picker = false;
             trigger_oauth_device_flow(app, tx);
         }
-        KeyCode::Char('d') => {
-            if app.accounts_cursor != 0 {
-                app.pending_remove = Some(app.accounts_cursor);
-                app.confirming_logout = true;
-            }
+        KeyCode::Char('d') if app.accounts_cursor != 0 => {
+            app.pending_remove = Some(app.accounts_cursor);
+            app.confirming_logout = true;
         }
         _ => (),
     }
@@ -1554,7 +1552,7 @@ async fn handle_key_event(
                 }
             }
             Action::Left => {
-                if app.focus == Focus::Content && app.selected_index % grid_cols > 0 {
+                if app.focus == Focus::Content && !app.selected_index.is_multiple_of(grid_cols) {
                     app.selected_index = app.selected_index.saturating_sub(1);
                 }
             }

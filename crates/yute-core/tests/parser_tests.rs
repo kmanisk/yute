@@ -892,7 +892,7 @@ fn recognised_renderer_parse_drops_are_counted_by_reason() {
     let after = parse_diagnostics();
     let before_video = before.iter().find(|s| s.renderer == "video").unwrap();
     let after_video = after.iter().find(|s| s.renderer == "video").unwrap();
-    assert!(after_video.missing_identity >= before_video.missing_identity + 1);
+    assert!(after_video.missing_identity > before_video.missing_identity);
 }
 
 #[test]

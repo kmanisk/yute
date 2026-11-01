@@ -296,9 +296,7 @@ pub fn render_grid(f: &mut Frame, app: &mut App, area: Rect) {
                         &cards_to_render[i],
                         card_rect,
                         false,
-                        thumb_h,
-                        geometry.title_rows,
-                        geometry.density,
+                        (thumb_h, geometry.title_rows, geometry.density),
                     );
                 }
             }
@@ -312,9 +310,7 @@ pub fn render_grid(f: &mut Frame, app: &mut App, area: Rect) {
             &cards_to_render[index],
             rect,
             true,
-            thumb_h,
-            geometry.title_rows,
-            geometry.density,
+            (thumb_h, geometry.title_rows, geometry.density),
         );
     }
 
@@ -361,10 +357,9 @@ fn render_grid_card(
     card: &Card,
     area: Rect,
     is_selected: bool,
-    thumb_h: u16,
-    title_h: u16,
-    density: CardDensity,
+    layout: (u16, u16, CardDensity),
 ) {
+    let (thumb_h, title_h, density) = layout;
     if area.width < 8 || area.height < 3 {
         return;
     }

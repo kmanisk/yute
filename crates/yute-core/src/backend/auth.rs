@@ -386,10 +386,10 @@ impl AuthContext {
                 let value: SecretString = parts[6].trim().into();
 
                 if domain.contains("youtube.com") {
-                    if name == "SAPISID" || name == "__Secure-3PAPISID" {
-                        if self.sapisid.is_none() || name == "SAPISID" {
-                            self.sapisid = Some(value.clone());
-                        }
+                    if (name == "SAPISID" || name == "__Secure-3PAPISID")
+                        && (self.sapisid.is_none() || name == "SAPISID")
+                    {
+                        self.sapisid = Some(value.clone());
                     }
                     yt_cookies.insert(name, value);
                 } else if domain == ".google.com"

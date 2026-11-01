@@ -169,11 +169,9 @@ impl MpvProfile {
             let dest = scripts_dir.join(name);
             let local_src = user_mpv_scripts.join(name);
 
-            if local_src.exists() {
-                if fs::copy(&local_src, &dest).is_ok() {
-                    println!("Synced {name} from local mpv scripts");
-                    continue;
-                }
+            if local_src.exists() && fs::copy(&local_src, &dest).is_ok() {
+                println!("Synced {name} from local mpv scripts");
+                continue;
             }
 
             println!("Fetching {name} from {url}...");

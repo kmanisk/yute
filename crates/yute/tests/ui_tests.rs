@@ -597,11 +597,13 @@ fn watch_keys_navigate_content_without_player_controls() {
 
 #[test]
 fn credential_debug_never_exposes_auth_values() {
-    let mut auth = yute::backend::auth::AuthContext::default();
-    auth.access_token = Some("access-fixture".into());
-    auth.refresh_token = Some("refresh-fixture".into());
-    auth.cookie_header = Some("cookie-fixture".into());
-    auth.visitor_data = Some("visitor-fixture".into());
+    let auth = yute::backend::auth::AuthContext {
+        access_token: Some("access-fixture".into()),
+        refresh_token: Some("refresh-fixture".into()),
+        cookie_header: Some("cookie-fixture".into()),
+        visitor_data: Some("visitor-fixture".into()),
+        ..Default::default()
+    };
     let debug = format!("{auth:?}");
     for secret in [
         "access-fixture",

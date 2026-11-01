@@ -69,9 +69,7 @@ pub fn qr_text(url: &str) -> String {
     lines.join("\n")
 }
 pub fn modal_area(app: &App, area: Rect) -> Option<Rect> {
-    if app.login_modal.is_none() {
-        return None;
-    }
+    app.login_modal.as_ref()?;
     let width = area.width.saturating_sub(4).min(64);
     let height = area.height.saturating_sub(2).min(29);
     Some(Rect::new(

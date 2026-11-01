@@ -326,20 +326,11 @@ pub fn preferred_binding(action: Action) -> Option<BindingHelp> {
     binding_for_action(action, false)
 }
 
+#[derive(Default)]
 pub struct KeymapState {
     count_buf: String,
     prefix_char: Option<char>,
     prefix_at: Option<std::time::Instant>,
-}
-
-impl Default for KeymapState {
-    fn default() -> Self {
-        Self {
-            count_buf: String::new(),
-            prefix_char: None,
-            prefix_at: None,
-        }
-    }
 }
 
 impl KeymapState {

@@ -684,9 +684,7 @@ pub fn parse_lockup_view_model(v: &Value) -> Option<Card> {
     let is_mix = (playlist_type || legacy_collection) && id.starts_with("RD");
     if playlist_type || legacy_collection {
         let channel_name =
-            if is_mix && (channel.is_empty() || channel.eq_ignore_ascii_case("playlist")) {
-                "YouTube".to_string()
-            } else if channel.is_empty() {
+            if channel.is_empty() || (is_mix && channel.eq_ignore_ascii_case("playlist")) {
                 "YouTube".to_string()
             } else {
                 channel

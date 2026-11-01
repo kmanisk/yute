@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub general: GeneralConfig,
@@ -408,37 +408,9 @@ impl Default for CacheConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LocalConfig {
     pub dirs: Vec<String>,
-}
-
-impl Default for LocalConfig {
-    fn default() -> Self {
-        Self { dirs: Vec::new() }
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            general: GeneralConfig::default(),
-            backend: BackendConfig::default(),
-            api: ApiConfig::default(),
-            grid: GridConfig::default(),
-            content: ContentConfig::default(),
-            playback: PlaybackConfig::default(),
-            chat: ChatConfig::default(),
-            cache: CacheConfig::default(),
-            thumbnails: ThumbnailConfig::default(),
-            local: LocalConfig::default(),
-            ui: UiConfig::default(),
-            text: TextConfig::default(),
-            search: SearchConfig::default(),
-            downloads: DownloadConfig::default(),
-            keys: KeyConfig::default(),
-        }
-    }
 }
 
 pub fn resolve_path(p: &str) -> PathBuf {

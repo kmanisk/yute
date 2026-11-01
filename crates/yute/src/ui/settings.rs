@@ -960,7 +960,7 @@ pub fn handle_editor_key(app: &mut App, key: crossterm::event::KeyEvent) -> Opti
 pub fn editor_area(app: &App, outer: Rect) -> Option<Rect> {
     use crate::app::SettingEditor;
     let editor = app.setting_editor.as_ref()?;
-    let width = outer.width.saturating_sub(8).min(68).max(24);
+    let width = outer.width.saturating_sub(8).clamp(24, 68);
     let height = match editor {
         SettingEditor::Choice { options, .. } => (options.len() as u16 + 4)
             .min(outer.height.saturating_sub(4))
