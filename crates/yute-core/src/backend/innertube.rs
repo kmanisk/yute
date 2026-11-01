@@ -303,6 +303,59 @@ impl InnerTubeBackend {
         result
     }
 
+    fn uses_tv_client(&self) -> bool {
+        self.auth.lock().unwrap().client_name == "TVHTML5"
+    }
+
+    async fn anonymous_web_channel_videos(&self, id: &str) -> Option<FeedPage> {
+        if !self.uses_tv_client() || !id.starts_with("UC") {
+            return None;
+        }
+        // WEB fallback is intentionally credential-free. Do not clone the active
+        // AuthContext: that could carry OAuth/page identity into this request.
+        let mut auth = AuthContext::default();
+        auth.client_name = "WEB".into();
+        auth.client_version = "2.20240101.00.00".into();
+        auth.access_token = None;
+        auth.refresh_token = None;
+        auth.visitor_data = None;
+        auth.page_id = None;
+        auth.account_id = None;
+        auth.auth_file_path = None;
+        let web = InnerTubeBackend::new(auth);
+        let value = web
+            .post_endpoint(
+                "browse",
+                web.make_body(json!({
+                    "browseId": id,
+                    "params": "EgZ2aWRlb3PyBgQKAjoA"
+                })),
+            )
+            .await
+            .ok()?;
+        let page = parse_feed_page(&value);
+        (!page.items.is_empty()).then_some(page)
+    }
+
+    async fn merge_anonymous_web_videos(&self, id: &str, page: &mut FeedPage) {
+        let Some(web) = self.anonymous_web_channel_videos(id).await else {
+            return;
+        };
+        let mut seen = page
+            .items
+            .iter()
+            .map(|card| card.id().to_string())
+            .collect::<std::collections::HashSet<_>>();
+        for card in web.items {
+            if seen.insert(card.id().to_string()) {
+                page.items.push(card);
+            }
+        }
+        if page.chips.is_empty() && !web.chips.is_empty() {
+            page.chips = web.chips;
+        }
+    }
+
     pub fn make_body(&self, extra: Value) -> Value {
         let client_ctx = self.auth.lock().unwrap().build_client_context();
         let mut base = json!({
@@ -590,6 +643,12 @@ impl Backend for InnerTubeBackend {
             "videoId": video_id
         }));
         let val = self.post_endpoint("next", body).await?;
+        if let Some(playability) = crate::backend::parse::find_json_key(&val, "playabilityStatus") {
+            let reason = crate::backend::parse::extract_text(playability).to_ascii_lowercase();
+            if reason.contains("member") || reason.contains("join this channel") {
+                return Err(crate::backend::MembersOnlyVideo.into());
+            }
+        }
         let mut watch_data = parse_watch_data(&val)?;
 
         if watch_data.video.id.is_empty() {
@@ -613,7 +672,11 @@ impl Backend for InnerTubeBackend {
             "params": tab_param
         }));
         let val = self.post_endpoint("browse", body).await?;
-        Ok(parse_feed_page(&val))
+        let mut page = parse_feed_page(&val);
+        if tab == ChannelTab::Videos {
+            self.merge_anonymous_web_videos(id, &mut page).await;
+        }
+        Ok(page)
     }
 
     async fn channel_page(
@@ -627,6 +690,14 @@ impl Backend for InnerTubeBackend {
         }
         let value = self.post_endpoint("browse", self.make_body(extra)).await?;
         let mut page = crate::backend::parse::parse_channel_page(&value, id);
+        let selected_videos = page
+            .tabs
+            .iter()
+            .any(|tab| tab.selected && tab.title.eq_ignore_ascii_case("videos"))
+            || params == Some("EgZ2aWRlb3PyBgQKAjoA");
+        if selected_videos {
+            self.merge_anonymous_web_videos(id, &mut page.feed).await;
+        }
         if id == crate::backend::models::SUBSCRIPTIONS_BROWSE_ID && params.is_some() {
             // These are sibling subscribed channels, not tabs of the selected channel.
             page.tabs.clear();

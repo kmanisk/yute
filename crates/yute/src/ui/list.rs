@@ -1,5 +1,5 @@
 use crate::app::{App, Focus};
-use crate::backend::models::{Card, LiveState};
+use crate::backend::models::{Card, LiveState, MembershipState};
 use crate::ui::text::{format_meta_line, wrap_and_truncate_title};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -217,7 +217,19 @@ fn render_list_row(
     // Corner badges on thumbnail
     match card {
         Card::Video(v) => {
-            if v.live == LiveState::Live {
+            if v.membership() != MembershipState::None {
+                let text = match v.membership() {
+                    MembershipState::MembersOnly => " MEMBERS ",
+                    MembershipState::MembersFirst => " MEMBERS FIRST ",
+                    MembershipState::None => unreachable!(),
+                };
+                let badge_w = (text.chars().count() as u16).min(thumb_area.width);
+                super::thumbnail::badge(
+                    f,
+                    Paragraph::new(text).style(app.theme.style("badge_members")),
+                    Rect::new(thumb_area.x, thumb_area.y, badge_w, 1),
+                );
+            } else if v.live == LiveState::Live {
                 let badge_text = " LIVE ";
                 let badge_w = 6u16.min(thumb_area.width);
                 let badge_rect = Rect {
@@ -287,6 +299,8 @@ fn render_list_row(
         _ => {}
     }
 
+    let member_dimmed = matches!(card, Card::Video(v) if v.membership() != MembershipState::None)
+        && app.config.content.members == crate::config::MembersVisibility::Dim;
     let sec_style = if is_selected {
         app.theme.style("text")
     } else {
@@ -303,7 +317,12 @@ fn render_list_row(
         details_lines.push(Line::from(Span::styled(
             tl,
             if is_selected {
-                app.theme.style("selection").add_modifier(Modifier::BOLD)
+                let style = app.theme.style("selection").add_modifier(Modifier::BOLD);
+                if member_dimmed {
+                    style.add_modifier(Modifier::DIM)
+                } else {
+                    style
+                }
             } else {
                 app.theme.style("text_dim").add_modifier(Modifier::DIM)
             },
@@ -312,14 +331,26 @@ fn render_list_row(
 
     match card {
         Card::Video(v) => {
-            let meta_spans = format_meta_line(
+            let member_label = v
+                .membership_label()
+                .map(|label| super::icons::Icon::Member.label(app.config.icons(), label));
+            let reserve = member_label
+                .as_ref()
+                .map_or(0, |label| label.chars().count() + 3);
+            let mut meta_spans = format_meta_line(
                 &v.channel,
                 v.verified,
                 v.views.as_deref(),
                 v.published.as_deref(),
-                details_w as usize,
+                (details_w as usize).saturating_sub(reserve),
                 sec_style,
             );
+            if let Some(label) = member_label {
+                if !meta_spans.is_empty() {
+                    meta_spans.push(Span::raw(" · "));
+                }
+                meta_spans.push(Span::styled(label, app.theme.style("badge_members")));
+            }
             details_lines.push(Line::from(meta_spans));
         }
         Card::Playlist(p) => {

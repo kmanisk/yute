@@ -903,6 +903,19 @@ async fn handle_key_event(
         }
         return;
     }
+    if app.members_modal.is_some() {
+        match key.code {
+            KeyCode::Esc => app.members_modal = None,
+            KeyCode::Char('o') | KeyCode::Char('O') => {
+                if let Some(modal) = app.members_modal.take() {
+                    open_system_url(yute::actions::url(&Card::Video(modal.video)), tx);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+
     // If confirmation modal is open
     if app.confirming_quit {
         match key.code {
@@ -2705,7 +2718,13 @@ fn play_selected_card(app: &mut App, tx: Sender<AppEvent>) {
 fn dispatch_open(app: &mut App, action: yute::actions::OpenAction, tx: Sender<AppEvent>) {
     use yute::actions::OpenAction;
     match action {
-        OpenAction::Play(video) => start_playback(app, video, tx),
+        OpenAction::Play(video) => {
+            if video.membership() == yute::backend::models::MembershipState::MembersOnly {
+                app.members_modal = Some(yute::app::MembersModal { video });
+            } else {
+                start_playback(app, video, tx)
+            }
+        }
         OpenAction::PlayMix(playlist) => {
             app.transition(Screen::PlaylistView, true);
             let id = playlist.id.clone();
@@ -3454,6 +3473,15 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                     } else {
                         app.watch_error =
                             Some("Watch metadata did not identify the current video".into());
+                    }
+                }
+                Err(e) if e.is::<yute::backend::MembersOnlyVideo>() => {
+                    if let Some(video) = app.player.current_video.clone() {
+                        app.player.stop();
+                        app.nav_back();
+                        app.members_modal = Some(yute::app::MembersModal { video });
+                        app.watch_error = None;
+                        app.status_text.clear();
                     }
                 }
                 Err(e) => {
@@ -5163,6 +5191,14 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
             app.status_text = "Shorts visibility saved".into();
         }
         Command::Filter(query) => {
+            if query.eq_ignore_ascii_case("members") {
+                app.filter_kind = yute::app::FilterKind::Members;
+                app.filter_text.clear();
+                app.selected_index = 0;
+                app.scroll_row = 0;
+                app.status_text = "Filter: Members".into();
+                return;
+            }
             if let Some(kind) = yute::app::FilterKind::all()
                 .iter()
                 .find(|kind| kind.label().eq_ignore_ascii_case(&query))
@@ -6192,6 +6228,60 @@ mod feed_ui_tests {
         );
         assert_eq!(app.account_name, name);
         assert_eq!(app.config.backend.auth, "guest");
+    }
+
+    #[tokio::test]
+    async fn members_only_enter_opens_modal_without_starting_mpv() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let (mut app, mut cards) = app_and_cards();
+        let Card::Video(video) = &mut cards[0] else {
+            panic!("video fixture")
+        };
+        video.badges.push("Members only".into());
+        video.channel = "Science to Technology".into();
+        app.items = vec![cards[0].clone()];
+        app.screen = Screen::Home;
+        app.focus = Focus::Content;
+        let mut keymap = KeymapState::new();
+        let (tx, _) = channel(16);
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert!(app.members_modal.is_some());
+        assert!(!app.player.is_alive());
+        assert_eq!(app.screen, Screen::Home);
+        handle_key_event(
+            &mut app,
+            &mut keymap,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            tx,
+        )
+        .await;
+        assert!(app.members_modal.is_none());
+    }
+
+    #[test]
+    fn members_filter_selects_membership_cards() {
+        let (mut app, mut cards) = app_and_cards();
+        if let Card::Video(video) = &mut cards[1] {
+            video.badges.push("Members first".into());
+        }
+        app.items = cards;
+        let (tx, _) = channel(8);
+        dispatch_command(
+            &mut app,
+            yute::commands::Command::Filter("members".into()),
+            tx,
+        );
+        assert_eq!(app.filter_kind, yute::app::FilterKind::Members);
+        assert_eq!(app.filtered_count(), 1);
+        assert!(
+            matches!(app.selected_card(), Some(Card::Video(v)) if v.membership() != yute::backend::models::MembershipState::None)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

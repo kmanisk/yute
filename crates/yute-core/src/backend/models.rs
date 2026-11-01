@@ -7,6 +7,14 @@ pub enum LiveState {
     Upcoming,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MembershipState {
+    #[default]
+    None,
+    MembersOnly,
+    MembersFirst,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VideoCard {
     pub id: String,
@@ -35,6 +43,32 @@ pub struct VideoMetadataRef<'a> {
 }
 
 impl VideoCard {
+    pub fn membership(&self) -> MembershipState {
+        let mut members_only = false;
+        for badge in &self.badges {
+            let label = badge.to_ascii_lowercase();
+            if label.contains("members first") || label.contains("early access") {
+                return MembershipState::MembersFirst;
+            }
+            if label.contains("members only") || label.contains("members-only") {
+                members_only = true;
+            }
+        }
+        if members_only {
+            MembershipState::MembersOnly
+        } else {
+            MembershipState::None
+        }
+    }
+
+    pub fn membership_label(&self) -> Option<&'static str> {
+        match self.membership() {
+            MembershipState::None => None,
+            MembershipState::MembersOnly => Some("Members only"),
+            MembershipState::MembersFirst => Some("Members first"),
+        }
+    }
+
     /// Structured view over card metadata without changing the serialized card
     /// shape. Upcoming cards reuse YouTube's published/schedule text as the
     /// scheduled-start label when the renderer supplied one.

@@ -894,3 +894,48 @@ fn recognised_renderer_parse_drops_are_counted_by_reason() {
     let after_video = after.iter().find(|s| s.renderer == "video").unwrap();
     assert!(after_video.missing_identity >= before_video.missing_identity + 1);
 }
+
+#[test]
+fn membership_badges_survive_video_lockup_tile_and_playlist_shapes() {
+    use yute_core::backend::models::MembershipState;
+    use yute_core::backend::parse::parse_card;
+    let cases = [
+        serde_json::json!({"videoRenderer":{
+            "videoId":"memberhome1","title":{"simpleText":"Home member"},"ownerText":{"simpleText":"Channel"},
+            "badges":[{"metadataBadgeRenderer":{"label":"Members only","style":"BADGE_STYLE_TYPE_MEMBERS_ONLY"}}]
+        }}),
+        serde_json::json!({"lockupViewModel":{
+            "contentId":"memberchan1","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata":{"lockupMetadataViewModel":{"title":{"content":"Channel member"},"metadataRows":[{"metadataParts":[{"text":{"content":"Channel"}}]}]}},
+            "contentImage":{"thumbnailViewModel":{"overlays":[{"thumbnailBottomOverlayViewModel":{"badges":[{"thumbnailBadgeViewModel":{"text":"Members first"}}]}}]}}
+        }}),
+        serde_json::json!({"tileRenderer":{
+            "onSelectCommand":{"watchEndpoint":{"videoId":"membertile1"}},
+            "header":{"tileHeaderRenderer":{"title":{"simpleText":"Tile member"},"badgeText":{"simpleText":"8:00"}}},
+            "metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Tile member"},"userName":{"simpleText":"Channel"},"lines":[]}},
+            "badge":{"metadataBadgeRenderer":{"label":"Membership early access"}}
+        }}),
+        serde_json::json!({"playlistPanelVideoRenderer":{
+            "videoId":"memberplay1","title":{"simpleText":"Playlist member"},"longBylineText":{"simpleText":"Channel"},
+            "badges":[{"metadataBadgeRenderer":{"label":"Members only"}}]
+        }}),
+    ];
+    let states = cases
+        .iter()
+        .map(
+            |value| match parse_card(value).expect("membership item must not be dropped") {
+                Card::Video(video) => video.membership(),
+                _ => panic!("membership fixture should parse as video"),
+            },
+        )
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        vec![
+            MembershipState::MembersOnly,
+            MembershipState::MembersFirst,
+            MembershipState::MembersFirst,
+            MembershipState::MembersOnly,
+        ]
+    );
+}

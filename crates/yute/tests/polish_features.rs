@@ -269,3 +269,10 @@ fn arbitrary_palette_literals_are_confined_to_theme_module() {
         }
     }
 }
+
+#[test]
+fn terminal_theme_has_semantic_members_badge() {
+    use ratatui::style::Color;
+    let theme = yute::theme::Theme::terminal();
+    assert_eq!(theme.style("badge_members").fg, Some(Color::Green));
+}

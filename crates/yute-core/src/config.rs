@@ -184,10 +184,21 @@ pub enum ShortsVisibility {
     Show,
     Never,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MembersVisibility {
+    #[default]
+    Show,
+    Dim,
+    Hide,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ContentConfig {
     #[serde(default)]
     pub shorts: ShortsVisibility,
+    #[serde(default)]
+    pub members: MembersVisibility,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

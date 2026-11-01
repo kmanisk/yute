@@ -885,19 +885,19 @@ fn compact_footer_and_card_hierarchy() {
     let rows: Vec<String> = (0..39)
         .map(|y| (0..120).map(|x| buffer[(x, y)].symbol()).collect())
         .collect();
-    let channel_row = rows
+    let metadata_row = rows
         .iter()
-        .position(|line| line.contains("Channel 1"))
-        .unwrap();
-    assert!(rows[channel_row].contains("15K views"));
-    let accent_cells = buffer
+        .position(|line| line.contains("15K views"))
+        .expect("compact cards preserve views before channel text");
+    assert!(!rows[metadata_row].contains("NORMAL"));
+    let selected_cells = buffer
         .content
         .iter()
-        .filter(|cell| cell.fg == app.theme.accent)
+        .filter(|cell| cell.modifier.contains(ratatui::style::Modifier::REVERSED))
         .count();
     assert!(
-        accent_cells > 10,
-        "Selected card needs a visible accent border"
+        selected_cells > 4,
+        "Selected compact card needs visible text-row emphasis"
     );
 }
 

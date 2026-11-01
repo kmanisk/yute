@@ -13,6 +13,15 @@ use models::{
     ChannelTab, ChatBatch, CommentItem, CommentsBatch, FeedPage, SearchFilters, WatchData,
 };
 
+#[derive(Debug)]
+pub struct MembersOnlyVideo;
+impl std::fmt::Display for MembersOnlyVideo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Members-only video")
+    }
+}
+impl std::error::Error for MembersOnlyVideo {}
+
 #[async_trait]
 pub trait Backend: Send + Sync {
     fn is_anonymous(&self) -> bool {
@@ -368,6 +377,7 @@ impl Backend for BackendChain {
             match b.watch(video_id).await {
                 Ok(res) => return Ok(res),
                 Err(e) if e.is::<crate::accounts::AccountCancelled>() => return Err(e),
+                Err(e) if e.is::<MembersOnlyVideo>() => return Err(e),
                 Err(e) => last_err = e,
             }
         }

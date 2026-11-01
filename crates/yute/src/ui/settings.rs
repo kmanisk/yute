@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::config::ShortsVisibility;
+use crate::config::{MembersVisibility, ShortsVisibility};
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -52,6 +52,7 @@ pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Sidebar at startup", "show always opens it; hide keeps it closed; remember restores the last explicit runtime state."),
     ("Grid density", "auto chooses compact or dense from available terminal height; comfortable keeps the older four-text-line layout."),
     ("Card avatars", "auto shows channel avatars on wide cards outside Channel views; on/off forces the preference."),
+    ("Members videos", "show keeps membership videos normal; dim de-emphasises them; hide removes them from feeds. :filter members still selects membership cards when visible."),
 ];
 const RESOLUTIONS: &[&str] = &["480p", "720p", "1080p", "1440p", "2160p", "best"];
 const CACHE_SECONDS: &[u16] = &[10, 20, 30, 45, 60, 90, 120];
@@ -145,6 +146,12 @@ fn value(app: &App, index: usize) -> String {
         42 => app.config.ui.sidebar_at_launch.clone(),
         43 => app.config.grid.density.clone(),
         44 => app.config.grid.card_avatars.clone(),
+        45 => match app.config.content.members {
+            MembersVisibility::Show => "show",
+            MembersVisibility::Dim => "dim",
+            MembersVisibility::Hide => "hide",
+        }
+        .into(),
         _ => String::new(),
     }
 }
@@ -166,7 +173,7 @@ pub fn group(index: usize) -> usize {
     match index {
         3 | 41 => 1,
         1 | 9..=17 | 32 | 38 | 42..=44 => 2,
-        7 => 3,
+        7 | 45 => 3,
         39 | 40 => 4,
         18..=24 | 31 => 5,
         33..=37 => 6,
@@ -569,6 +576,25 @@ pub fn cycle_setting(app: &mut App, forward: bool) {
             )
             .into()
         }
+        45 => {
+            let values = [
+                MembersVisibility::Show,
+                MembersVisibility::Dim,
+                MembersVisibility::Hide,
+            ];
+            let current = values
+                .iter()
+                .position(|value| *value == app.config.content.members)
+                .unwrap_or(0);
+            let next = if forward {
+                (current + 1) % values.len()
+            } else {
+                (current + values.len() - 1) % values.len()
+            };
+            app.config.content.members = values[next];
+            app.selected_index = 0;
+            app.scroll_row = 0;
+        }
         _ => return,
     }
     if app.settings_index == 9 {
@@ -691,6 +717,12 @@ pub fn open_editor(app: &mut App) -> bool {
                 .map(str::to_string)
                 .collect(),
         ),
+        45 => Some(
+            ["show", "dim", "hide"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
         _ => None,
     };
     if let Some(options) = choices {
@@ -797,6 +829,16 @@ fn apply_value(app: &mut App, setting: usize, value: &str) -> anyhow::Result<()>
             "auto" | "on" | "off" => app.config.grid.card_avatars = value.into(),
             _ => anyhow::bail!("Card avatars must be auto, on or off"),
         },
+        45 => {
+            app.config.content.members = match value {
+                "show" => MembersVisibility::Show,
+                "dim" => MembersVisibility::Dim,
+                "hide" => MembersVisibility::Hide,
+                _ => anyhow::bail!("Members videos must be show, dim or hide"),
+            };
+            app.selected_index = 0;
+            app.scroll_row = 0;
+        }
         _ => anyhow::bail!("This setting uses the toggle control"),
     }
     Ok(())

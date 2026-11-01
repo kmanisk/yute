@@ -56,6 +56,7 @@ pub enum FilterKind {
     Live,
     Playlists,
     Channels,
+    Members,
 }
 
 impl FilterKind {
@@ -78,6 +79,7 @@ impl FilterKind {
             FilterKind::Live => "Live",
             FilterKind::Playlists => "Playlists",
             FilterKind::Channels => "Channels",
+            FilterKind::Members => "Members",
         }
     }
 
@@ -89,6 +91,7 @@ impl FilterKind {
             FilterKind::Live => FilterKind::Playlists,
             FilterKind::Playlists => FilterKind::Channels,
             FilterKind::Channels => FilterKind::All,
+            FilterKind::Members => FilterKind::All,
         }
     }
 }
@@ -284,6 +287,7 @@ pub struct App {
     pub auth_generation: Arc<std::sync::atomic::AtomicU64>,
     pub should_quit: bool,
     pub confirming_quit: bool,
+    pub members_modal: Option<MembersModal>,
     pub account_initial: String,
     pub account_name: String,
     pub account_handle: String,
@@ -306,6 +310,11 @@ pub struct App {
     pub watch_tracker: Option<yute_core::player::tracking::WatchTracker>,
     pub watch_right_mode: WatchRightMode,
     pub comments_cursor: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct MembersModal {
+    pub video: crate::backend::models::VideoCard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,6 +490,7 @@ impl App {
             backend: chain,
             should_quit: false,
             confirming_quit: false,
+            members_modal: None,
             account_initial: if authenticated { "S" } else { "G" }.into(),
             account_name: active_name,
             account_handle: active_handle,
@@ -875,6 +885,11 @@ r retry · :account",
                 {
                     return false;
                 }
+                if self.config.content.members == crate::config::MembersVisibility::Hide
+                    && matches!(c, Card::Video(v) if v.membership() != crate::backend::models::MembershipState::None)
+                {
+                    return false;
+                }
                 let kind_matches = match filter_kind {
                     FilterKind::All => true,
                     FilterKind::Videos => match c {
@@ -894,6 +909,7 @@ r retry · :account",
                     },
                     FilterKind::Playlists => matches!(c, Card::Playlist(_)),
                     FilterKind::Channels => matches!(c, Card::Channel(_)),
+                    FilterKind::Members => matches!(c, Card::Video(v) if v.membership() != crate::backend::models::MembershipState::None),
                 };
                 kind_matches
                     && match filter_query.as_deref() {

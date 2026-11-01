@@ -16,6 +16,7 @@ pub const ROLES: &[&str] = &[
     "badge",
     "badge_live",
     "badge_mix",
+    "badge_members",
     "progress",
     "skeleton",
     "error",
@@ -224,6 +225,12 @@ impl Theme {
                 .bg(Color::Red)
                 .add_modifier(Modifier::BOLD),
         );
+        styles.insert(
+            "badge_members".into(),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        );
         Self::from_styles(styles)
     }
     fn from_styles(styles: BTreeMap<String, Style>) -> Self {
@@ -357,8 +364,15 @@ impl Theme {
                 let (a, b) = (l(fg), l(bg));
                 (a.max(b) + 0.05) / (a.min(b) + 0.05)
             };
-            let min = if ["border", "badge", "badge_live", "badge_mix", "skeleton"]
-                .contains(&role.as_str())
+            let min = if [
+                "border",
+                "badge",
+                "badge_live",
+                "badge_mix",
+                "badge_members",
+                "skeleton",
+            ]
+            .contains(&role.as_str())
             {
                 3.
             } else {

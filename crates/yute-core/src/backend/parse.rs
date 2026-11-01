@@ -53,6 +53,45 @@ pub fn extract_text(val: &Value) -> String {
     String::new()
 }
 
+fn membership_badges(value: &Value) -> Vec<String> {
+    fn walk(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    let badgeish = key.to_ascii_lowercase().contains("badge")
+                        || matches!(
+                            key.as_str(),
+                            "label" | "text" | "content" | "accessibilityText"
+                        );
+                    if badgeish {
+                        let text = if let Some(text) = child.as_str() {
+                            text.to_string()
+                        } else {
+                            extract_text(child)
+                        };
+                        let lower = text.to_ascii_lowercase();
+                        if (lower.contains("members only")
+                            || lower.contains("members first")
+                            || lower.contains("early access"))
+                            && !out
+                                .iter()
+                                .any(|known| known.eq_ignore_ascii_case(text.trim()))
+                        {
+                            out.push(text.trim().to_string());
+                        }
+                    }
+                    walk(child, out);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, &mut out);
+    out
+}
+
 fn looks_like_views(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains(" view")
@@ -521,6 +560,15 @@ pub fn parse_video_renderer(v: &Value) -> Option<VideoCard> {
         }
     }
 
+    for label in membership_badges(v) {
+        if !badges
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&label))
+        {
+            badges.push(label);
+        }
+    }
+
     let resume_time_sec = v
         .pointer("/navigationEndpoint/watchEndpoint/startTimeSeconds")
         .or_else(|| v.pointer("/onTap/innertubeCommand/watchEndpoint/startTimeSeconds"))
@@ -681,6 +729,15 @@ pub fn parse_lockup_view_model(v: &Value) -> Option<Card> {
             || v.pointer("/rendererContext/commandContext/onTap/innertubeCommand/reelWatchEndpoint").is_some();
         if is_short {
             badges.push("SHORTS".to_string());
+        }
+
+        for label in membership_badges(v) {
+            if !badges
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&label))
+            {
+                badges.push(label);
+            }
         }
 
         let mut progress_pct = None;
@@ -1036,6 +1093,14 @@ pub fn parse_tile_renderer(v: &Value) -> Option<Card> {
         let mut badges = Vec::new();
         if is_shorts {
             badges.push("SHORTS".to_string());
+        }
+        for label in membership_badges(v) {
+            if !badges
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&label))
+            {
+                badges.push(label);
+            }
         }
         return Some(Card::Video(VideoCard {
             id: vid.to_string(),

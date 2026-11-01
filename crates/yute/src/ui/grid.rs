@@ -1,5 +1,5 @@
 use crate::app::{App, Focus};
-use crate::backend::models::{Card, LiveState};
+use crate::backend::models::{Card, LiveState, MembershipState};
 use crate::ui::text::{format_meta_line, truncate_str, wrap_and_truncate_title};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
@@ -488,12 +488,23 @@ fn render_grid_card(
     } else {
         match card {
             Card::Video(v) => {
-                if v.live == LiveState::Live {
-                    render_badge_left(f, app, thumb_area, " LIVE ", "live_badge");
-                } else if v.live == LiveState::Upcoming {
-                    render_badge_left(f, app, thumb_area, " UPCOMING ", "badge");
-                } else if is_shorts {
-                    render_badge_left(f, app, thumb_area, " SHORTS ", "live_badge");
+                match v.membership() {
+                    MembershipState::MembersOnly => {
+                        render_badge_left(f, app, thumb_area, " MEMBERS ", "badge_members");
+                    }
+                    MembershipState::MembersFirst => {
+                        render_badge_left(f, app, thumb_area, " MEMBERS FIRST ", "badge_members");
+                    }
+                    MembershipState::None if v.live == LiveState::Live => {
+                        render_badge_left(f, app, thumb_area, " LIVE ", "badge_live");
+                    }
+                    MembershipState::None if v.live == LiveState::Upcoming => {
+                        render_badge_left(f, app, thumb_area, " UPCOMING ", "badge");
+                    }
+                    MembershipState::None if is_shorts => {
+                        render_badge_left(f, app, thumb_area, " SHORTS ", "badge_live");
+                    }
+                    MembershipState::None => {}
                 }
                 if v.live == LiveState::None {
                     if let Some(duration) = &v.duration {
@@ -526,13 +537,22 @@ fn render_grid_card(
         }
     }
 
+    let member_dimmed = matches!(card, Card::Video(v) if v.membership() != MembershipState::None)
+        && app.config.content.members == crate::config::MembersVisibility::Dim;
     let normal_text = if is_selected {
         app.theme.style("selection")
     } else {
         app.theme.style("text_dim").add_modifier(Modifier::DIM)
     };
     let title_style = if is_selected {
-        app.theme.style("selection").add_modifier(Modifier::BOLD)
+        let style = app.theme.style("selection").add_modifier(Modifier::BOLD);
+        if member_dimmed {
+            style.add_modifier(Modifier::DIM)
+        } else {
+            style
+        }
+    } else if member_dimmed {
+        normal_text.add_modifier(Modifier::DIM)
     } else {
         normal_text
     };
@@ -606,14 +626,32 @@ fn render_grid_card(
                 } else {
                     v.channel.as_str()
                 };
-                let meta = format_meta_line(
+                let member_label = v
+                    .membership_label()
+                    .map(|label| super::icons::Icon::Member.label(app.config.icons(), label));
+                let reserve = member_label
+                    .as_ref()
+                    .map_or(0, |label| label.chars().count() + 3);
+                let mut meta = format_meta_line(
                     channel,
                     v.verified,
                     v.views.as_deref(),
                     v.published.as_deref(),
-                    area.width as usize,
+                    (area.width as usize).saturating_sub(if area.width >= 32 {
+                        reserve
+                    } else {
+                        0
+                    }),
                     secondary,
                 );
+                if area.width >= 32 {
+                    if let Some(label) = member_label {
+                        if !meta.is_empty() {
+                            meta.push(Span::raw(" · "));
+                        }
+                        meta.push(Span::styled(label, app.theme.style("badge_members")));
+                    }
+                }
                 f.render_widget(
                     Paragraph::new(Line::from(meta)),
                     Rect::new(area.x, next_y, area.width, 1),

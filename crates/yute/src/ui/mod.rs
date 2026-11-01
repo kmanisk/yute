@@ -347,10 +347,72 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         geometry.thumbnail_height as u32 * app.cell_h_px as u32,
     );
 
+    if app.members_modal.is_some() {
+        render_members_modal(f, app, size);
+    }
     // Render quit confirmation modal
     if app.confirming_quit || app.confirming_logout {
         render_quit_confirmation(f, app, size);
     }
+}
+
+fn members_modal_rect(area: Rect) -> Rect {
+    let width = area.width.saturating_sub(4).min(64);
+    let height = area.height.saturating_sub(2).min(7);
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+fn render_members_modal(f: &mut Frame, app: &App, area: Rect) {
+    use ratatui::layout::Alignment;
+    use ratatui::style::{Modifier, Style};
+    use ratatui::text::{Line, Span};
+    use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+    let Some(modal) = &app.members_modal else {
+        return;
+    };
+    let rect = members_modal_rect(area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(app.theme.style("badge_members"))
+        .title(" Members-only video ")
+        .style(Style::default().bg(app.theme.surface));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let channel = if modal.video.channel.trim().is_empty() {
+        "this channel"
+    } else {
+        modal.video.channel.trim()
+    };
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                crate::ui::icons::Icon::Member.label(app.config.icons(), "Members-only video"),
+                app.theme
+                    .style("badge_members")
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!(" — join {channel} on YouTube to watch")),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("o", app.theme.style("accent").add_modifier(Modifier::BOLD)),
+            Span::raw(" open in browser · "),
+            Span::styled("Esc", app.theme.style("accent")),
+            Span::raw(" close"),
+        ]),
+    ];
+    f.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+        inner,
+    );
 }
 
 fn render_quit_confirmation(f: &mut Frame, app: &App, area: ratatui::layout::Rect) {
@@ -421,6 +483,9 @@ fn render_quit_confirmation(f: &mut Frame, app: &App, area: ratatui::layout::Rec
 }
 
 pub fn overlay_rect(app: &App, size: Rect) -> Option<Rect> {
+    if app.members_modal.is_some() {
+        return Some(members_modal_rect(size));
+    }
     if app.search_modal.is_some() {
         return Some(search_filters::rect(size));
     }
