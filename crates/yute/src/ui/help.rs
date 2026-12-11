@@ -23,7 +23,7 @@ fn group(action: Action) -> &'static str {
         NavHome | NavWatch | NavSubs | NavHistory | NavWatchLater | NavPlaylists | NavLiked
         | NavLocal | NavQueue | NavAccounts | NavChannel | NavBackHistory | NavForwardHistory
         | Back | CycleFocusForward | CycleFocusBackward | ToggleSidebar | FocusSidebar
-        | PrevChip | NextChip => "Navigation",
+        | FocusPane(_) | PrevChip | NextChip => "Navigation",
         PauseResume | SeekBack5 | SeekForward5 | SeekBack30 | SeekForward30 | NextItem
         | PrevItem | VolumeUp | VolumeDown | ToggleMute | SpeedDown | SpeedUp | PrevChapter
         | NextChapter | CycleSubtitles | ToggleSponsorBlock | ToggleChat | ToggleDescription
@@ -64,10 +64,14 @@ pub fn context_screen(app: &App) -> Screen {
 
 fn binding_rows(app: &App, context_only: bool) -> Vec<HelpRow> {
     let screen = context_screen(app);
-    let registry = keymap::binding_registry();
+    let registry = keymap::configured_registry(&app.config.keys);
     let mut rows = Vec::new();
     if context_only {
         let current = registry.iter().filter(|binding| {
+            if matches!(binding.action, Action::FocusPane(_)) {
+                return matches!(screen, Screen::Settings | Screen::Watch)
+                    || binding.key.starts_with("Alt-");
+            }
             if screen == Screen::Watch {
                 binding.watch_only
                     || matches!(
@@ -105,6 +109,13 @@ fn binding_rows(app: &App, context_only: bool) -> Vec<HelpRow> {
         .iter()
         .filter(|binding| !context_only || !binding.watch_only || screen == Screen::Watch)
     {
+        if context_only
+            && matches!(binding.action, Action::FocusPane(_))
+            && !matches!(screen, Screen::Settings | Screen::Watch)
+            && !binding.key.starts_with("Alt-")
+        {
+            continue;
+        }
         if context_only
             && rows
                 .iter()
@@ -252,14 +263,14 @@ pub fn render_help(f: &mut Frame, app: &App, area: Rect) {
     if height == 0 {
         return;
     }
-    let cols = if inner.width >= 150 {
-        3
-    } else if inner.width >= 90 {
+    let cols = if app.help_tab >= 2 {
+        1
+    } else if inner.width >= 100 {
         2
     } else {
         1
     };
-    let gap = u16::from(cols > 1);
+    let gap = if cols > 1 { 3 } else { 0 };
     let col_w = inner.width.saturating_sub(gap * (cols - 1) as u16) / cols as u16;
     let all = rows(app);
     let row_count = all.len().div_ceil(cols);
@@ -273,7 +284,12 @@ pub fn render_help(f: &mut Frame, app: &App, area: Rect) {
             continue;
         };
         let x = inner.x + col as u16 * (col_w + gap);
-        let key_w = (col_w / 3).clamp(8, 22);
+        let key_w = if app.help_tab >= 2 {
+            (col_w / 3).clamp(12, 42)
+        } else {
+            (col_w / 4).clamp(10, 18)
+        };
+        let key_w = key_w.min(col_w.saturating_sub(1));
         let key = super::text::truncate_str(&row.key, key_w.saturating_sub(2) as usize);
         let desc_w = col_w.saturating_sub(key_w + 1);
         let desc = if row.key.is_empty() {
@@ -290,7 +306,7 @@ pub fn render_help(f: &mut Frame, app: &App, area: Rect) {
             vec![
                 Span::styled(
                     format!(" {:<width$}", key, width = key_w.saturating_sub(1) as usize),
-                    app.theme.style("selection").add_modifier(Modifier::BOLD),
+                    app.theme.style("accent").add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(" "),
                 Span::styled(desc, app.theme.style("text")),

@@ -133,7 +133,12 @@ pub fn render_sidebar(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let focused = app.focus == Focus::Sidebar;
-    let inner = super::pane::Pane::new("Navigation", focused).render(f, area, &app.theme);
+    let title = if matches!(app.screen, Screen::Settings | Screen::Watch) {
+        "1 Navigation"
+    } else {
+        "Alt-1 Navigation"
+    };
+    let inner = super::pane::Pane::new(title, focused).render(f, area, &app.theme);
     if inner.is_empty() {
         return;
     }

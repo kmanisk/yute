@@ -17,6 +17,7 @@ pub enum Action {
     CycleFocusBackward,
     ToggleSidebar,
     FocusSidebar,
+    FocusPane(u8),
     PrevChip,
     NextChip,
     FocusSearch,
@@ -234,12 +235,93 @@ pub const CORE_BINDINGS: &[(&str, Action, &str)] = &[
     ("zb", Action::AlignBottom, "Align selected row to bottom"),
 ];
 
+// Numeric pane keys are context-specific so feed counts remain available.
+const PANE_BINDINGS: &[(char, u8, &str, &str)] = &[
+    (
+        '1',
+        1,
+        "Focus navigation (Settings/Watch)",
+        "Focus navigation sidebar",
+    ),
+    (
+        '2',
+        2,
+        "Focus groups or video (Settings/Watch)",
+        "Focus main pane or groups",
+    ),
+    (
+        '3',
+        3,
+        "Focus preferences or comments (Settings/Watch)",
+        "Focus preferences or comments",
+    ),
+];
+
+pub fn direct_pane(key: KeyEvent, allow_bare: bool) -> Option<u8> {
+    if key.modifiers != KeyModifiers::ALT && !(allow_bare && key.modifiers.is_empty()) {
+        return None;
+    }
+    PANE_BINDINGS
+        .iter()
+        .find_map(|(ch, pane, _, _)| (key.code == KeyCode::Char(*ch)).then_some(*pane))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingHelp {
     pub key: String,
     pub action: Action,
     pub description: &'static str,
     pub watch_only: bool,
+}
+
+// Extra aliases are intentionally limited to unused Alt-letter chords. Existing
+// modal, quit, pane, count and Vim prefix handling cannot be overridden.
+fn extra_bindings(keys: &crate::config::KeyConfig) -> Vec<(char, Action, &'static str, bool)> {
+    let mut result = Vec::new();
+    for (key, name) in &keys.shortcuts {
+        let Some(ch) = key.strip_prefix("alt-").and_then(|v| {
+            let mut chars = v.chars();
+            let ch = chars.next()?;
+            (ch.is_ascii_lowercase() && chars.next().is_none() && ch != 'e').then_some(ch)
+        }) else {
+            continue;
+        };
+        if [&keys.sidebar, &keys.sidebar_alt]
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(key))
+        {
+            continue;
+        }
+        let (action, description, watch_only) = match name.as_str() {
+            "home" => (Action::NavHome, "Home", false),
+            "settings" => (Action::NavSettings, "Settings", false),
+            "queue" => (Action::NavQueue, "Queue", false),
+            "watch" => (Action::NavWatch, "Now Playing", false),
+            "subscriptions" => (Action::NavSubs, "Subscriptions", false),
+            "search" => (Action::FocusSearch, "Search", false),
+            "help" => (Action::Help, "Keyboard help", false),
+            "refresh" => (Action::Refresh, "Refresh", false),
+            "stats" => (Action::ToggleStats, "Playback statistics", true),
+            _ => continue,
+        };
+        result.push((ch, action, description, watch_only));
+    }
+    result
+}
+
+pub fn configured_registry(keys: &crate::config::KeyConfig) -> Vec<BindingHelp> {
+    let mut result = binding_registry();
+    result.extend(
+        extra_bindings(keys)
+            .into_iter()
+            .map(|(ch, action, description, watch_only)| BindingHelp {
+                key: format!("Alt-{ch}"),
+                action,
+                description,
+                watch_only,
+            }),
+    );
+    result
 }
 
 pub fn binding_registry() -> Vec<BindingHelp> {
@@ -252,6 +334,20 @@ pub fn binding_registry() -> Vec<BindingHelp> {
             watch_only: false,
         })
         .collect::<Vec<_>>();
+    for &(key, pane, bare, alt) in PANE_BINDINGS {
+        out.push(BindingHelp {
+            key: key.to_string(),
+            action: Action::FocusPane(pane),
+            description: bare,
+            watch_only: false,
+        });
+        out.push(BindingHelp {
+            key: format!("Alt-{key}"),
+            action: Action::FocusPane(pane),
+            description: alt,
+            watch_only: false,
+        });
+    }
     out.extend(
         BINDINGS
             .iter()
@@ -412,6 +508,21 @@ impl KeymapState {
                 KeyCode::Char('L') => return Some((Action::NavForwardHistory, 1)),
                 _ => {}
             }
+        }
+
+        if let Some((_, action, _, _)) =
+            extra_bindings(keys)
+                .into_iter()
+                .find(|(c, _, _, watch_only)| {
+                    mods == KeyModifiers::ALT
+                        && code == KeyCode::Char(*c)
+                        && (!watch_only || in_watch)
+                })
+        {
+            self.prefix_char = None;
+            self.prefix_at = None;
+            self.take_count();
+            return Some((action, 1));
         }
 
         // Multi-key handler. `g` stays Vim-like; a small set of frequently
@@ -618,4 +729,40 @@ pub fn normalize_key(mut key: KeyEvent) -> KeyEvent {
         }
     }
     key
+}
+
+#[cfg(test)]
+mod configurable_alias_tests {
+    use super::*;
+    #[test]
+    fn configured_aliases_respect_reserved_keys_and_watch_scope() {
+        let mut keys = crate::config::KeyConfig::default();
+        for (k, v) in [
+            ("alt-t", "settings"),
+            ("alt-e", "queue"),
+            ("alt-1", "home"),
+            ("alt-z", "stats"),
+            ("alt-x", "unknown"),
+        ] {
+            keys.shortcuts.insert(k.into(), v.into());
+        }
+        let mut state = KeymapState::new();
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        assert_eq!(
+            state.handle_key_with_config(alt('t'), false, &keys),
+            Some((Action::NavSettings, 1))
+        );
+        assert_eq!(
+            state.handle_key_with_config(alt('e'), false, &keys),
+            Some((Action::FocusSidebar, 1))
+        );
+        assert_eq!(
+            state.handle_key_with_config(alt('z'), true, &keys),
+            Some((Action::ToggleStats, 1))
+        );
+        assert_eq!(state.handle_key_with_config(alt('z'), false, &keys), None);
+        assert!(configured_registry(&keys)
+            .iter()
+            .any(|b| b.key == "Alt-t" && b.action == Action::NavSettings));
+    }
 }

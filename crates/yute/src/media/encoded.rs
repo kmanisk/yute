@@ -19,6 +19,36 @@ pub struct EncodedCover {
     transmitted: AtomicBool,
 }
 impl EncodedCover {
+    #[cfg(test)]
+    pub(super) fn fixture_payload(bytes: usize) -> Self {
+        Self {
+            cached: Cached {
+                version: 2,
+                buffer: Buffer::empty(Rect::new(0, 0, 1, 1)),
+                transmit: "x".repeat(bytes),
+            },
+            transmitted: AtomicBool::new(false),
+        }
+    }
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(
+                self.cached
+                    .buffer
+                    .content
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<ratatui::buffer::Cell>()),
+            )
+            .saturating_add(self.cached.transmit.capacity())
+            .saturating_add(
+                self.cached
+                    .buffer
+                    .content
+                    .iter()
+                    .map(|cell| cell.symbol().len())
+                    .sum::<usize>(),
+            )
+    }
     pub fn invalidate(&self) {
         self.transmitted.store(false, Ordering::SeqCst);
     }

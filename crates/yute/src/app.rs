@@ -238,7 +238,6 @@ pub struct App {
     pub settings_group_focus: bool,
     pub settings_filtering: bool,
     pub settings_query: String,
-    pub settings_anchor: u8,
     pub setting_editor: Option<SettingEditor>,
     pub chips: Vec<Chip>,
     pub active_chip_index: usize,
@@ -291,6 +290,7 @@ pub struct App {
     pub watch_data: Option<WatchData>,
     pub show_chat: bool,
     pub show_description: bool,
+    pub show_playback_stats: bool,
     pub filter_text: String,
     pub is_filtering: bool,
     pub selected_ids: HashSet<String>,
@@ -336,6 +336,10 @@ pub struct App {
     pub sponsor_request: Option<tokio::task::AbortHandle>,
     pub sponsor_tracker: Option<yute_core::backend::sponsorblock::SponsorBlockTracker>,
     pub eof_handled: bool,
+    /// Queue head reserved until matching MPV file-loaded confirmation.
+    pub pending_queue_launch: Option<(String, u64)>,
+    /// Pending subtitle request tied to the current media, bounded by a deadline.
+    pub pending_subtitle: Option<(String, String, std::time::Instant)>,
     pub watch_right_mode: WatchRightMode,
     pub comments_cursor: usize,
 }
@@ -467,6 +471,8 @@ impl App {
             sponsor_request: None,
             sponsor_tracker: None,
             eof_handled: false,
+            pending_queue_launch: None,
+            pending_subtitle: None,
             auth: std::sync::Arc::clone(&auth),
             auth_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             sidebar_expanded,
@@ -486,7 +492,6 @@ impl App {
             settings_group_focus: false,
             settings_filtering: false,
             settings_query: String::new(),
-            settings_anchor: 0,
             setting_editor: None,
             chips: Vec::new(),
             active_chip_index: 0,
@@ -538,6 +543,7 @@ impl App {
             watch_data: None,
             show_chat: false,
             show_description: false,
+            show_playback_stats: false,
             filter_text: String::new(),
             is_filtering: false,
             selected_ids: HashSet::new(),
@@ -817,6 +823,9 @@ r retry · :account",
         self.sponsor_tracker = None;
         self.sleep_deadline = None;
         self.eof_handled = false;
+        self.pending_queue_launch = None;
+        self.pending_subtitle = None;
+        self.show_playback_stats = false;
     }
 
     pub fn switch_account(&mut self, index: usize) -> bool {
@@ -1278,6 +1287,7 @@ r retry · :account",
 
     pub fn needs_tick(&self) -> bool {
         self.player.has_session()
+            || self.pending_subtitle.is_some()
             || (self.playback_path.is_some()
                 && self.saved_queue_revision != self.player.queue.revision())
             || self.thumbs.has_active_animation()
@@ -1293,6 +1303,8 @@ r retry · :account",
             return false;
         }
         self.sleep_deadline = None;
+        self.pending_queue_launch = None;
+        self.pending_subtitle = None;
         self.checkpoint_playback(true);
         self.player.stop_playback();
         self.watch_tracker = None;

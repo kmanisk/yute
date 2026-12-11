@@ -392,6 +392,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             _ = thumbnail_ready.notified() => {dirty |= app.thumbs.poll_loaded();}
             _ = ticker.tick(), if app.needs_tick() || keymap.has_pending() => {
                 dirty |= app.tick();
+                dirty |= reconcile_queue_launch(&mut app);
+                dirty |= reconcile_subtitle_request(&mut app);
                 dirty |= advance_queue_at_eof(&mut app, tx_event.clone());
                 let hint = keymap.which_key_visible();
                 if hint != app.which_key { app.which_key = hint; dirty = true; }
@@ -727,14 +729,6 @@ async fn handle_key_event(
                 app.settings_index = *i;
             }
         }
-        return;
-    }
-    if app.screen == Screen::Settings
-        && app.focus == Focus::Content
-        && app.setting_editor.is_none()
-        && matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
-    {
-        app.settings_group_focus = !app.settings_group_focus;
         return;
     }
     if let Some(modal) = &mut app.search_modal {
@@ -1151,13 +1145,49 @@ async fn handle_key_event(
     {
         if app.config.ui.confirm_quit {
             app.confirming_quit = true;
-            app.quit_confirm_yes = false;
+            app.quit_confirm_yes = true;
         } else {
             app.should_quit = true;
         }
         return;
     }
 
+    // Direct pane focus; retain numeric counts in ordinary feeds.
+    if let Some(c) =
+        yute::keymap::direct_pane(key, matches!(app.screen, Screen::Settings | Screen::Watch))
+    {
+        if matches!(
+            app.focus,
+            Focus::Sidebar | Focus::Content | Focus::Chips | Focus::SubscriptionsStrip
+        ) {
+            *keymap = KeymapState::new();
+            app.which_key = false;
+            match c {
+                1 => {
+                    app.sidebar_expanded = true;
+                    app.focus = Focus::Sidebar;
+                }
+                2 | 3 => {
+                    app.focus = Focus::Content;
+                    if app.screen == Screen::Settings {
+                        app.settings_group_focus = c == 2;
+                    } else if app.screen == Screen::Watch {
+                        app.watch_right_queue = false;
+                        app.watch_pane = if c == 2 {
+                            yute::app::WatchPane::Video
+                        } else {
+                            yute::app::WatchPane::Comments
+                        };
+                        if c == 3 {
+                            ensure_comments(app, tx.clone());
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            }
+            return;
+        }
+    }
     app.which_key = false;
     let in_watch = app.screen == Screen::Watch && app.focus != Focus::Sidebar;
     let Some((action, count)) = keymap.handle_key_with_config(key, in_watch, &app.config.keys)
@@ -1183,10 +1213,18 @@ async fn handle_key_event(
     }
     if matches!(action, Action::NavBackHistory | Action::NavForwardHistory) {
         if action == Action::NavBackHistory {
+            if app.nav_history.is_empty() && app.screen == Screen::Home {
+                return;
+            }
             app.nav_back();
         } else {
+            if app.nav_future.is_empty() {
+                return;
+            }
             app.nav_forward();
         }
+        app.focus = Focus::Content;
+        app.settings_group_focus = false;
         ensure_screen_loaded(app, tx);
         return;
     }
@@ -1227,18 +1265,44 @@ async fn handle_key_event(
         begin_search(app);
         return;
     }
-    if app.screen == Screen::Settings
-        && matches!(
+    if app.screen == Screen::Settings {
+        if matches!(
             action,
             Action::CenterSelection | Action::AlignTop | Action::AlignBottom
-        )
-    {
-        app.settings_anchor = match action {
-            Action::CenterSelection => 1,
-            Action::AlignTop => 2,
-            _ => 3,
-        };
-        return;
+        ) {
+            return;
+        }
+        if matches!(
+            action,
+            Action::CycleFocusForward | Action::CycleFocusBackward
+        ) {
+            let current = if app.focus == Focus::Sidebar {
+                0
+            } else if app.settings_group_focus {
+                1
+            } else {
+                2
+            };
+            let first = if app.sidebar_expanded { 0 } else { 1 };
+            let next = if action == Action::CycleFocusForward {
+                if current >= 2 {
+                    first
+                } else {
+                    current + 1
+                }
+            } else if current <= first {
+                2
+            } else {
+                current - 1
+            };
+            app.focus = if next == 0 {
+                Focus::Sidebar
+            } else {
+                Focus::Content
+            };
+            app.settings_group_focus = next == 1;
+            return;
+        }
     }
     if action == Action::CenterSelection && app.focus == Focus::Content {
         let columns = app.rendered_columns.max(1);
@@ -1433,13 +1497,13 @@ async fn handle_key_event(
             match action {
                 Action::Up => ui::settings::move_selection(app, false),
                 Action::Down => ui::settings::move_selection(app, true),
-                Action::CycleFocusForward | Action::CycleFocusBackward => {
-                    app.settings_group_focus = !app.settings_group_focus
-                }
-                Action::CenterSelection => app.settings_anchor = 1,
-                Action::AlignTop => app.settings_anchor = 2,
-                Action::AlignBottom => app.settings_anchor = 3,
                 Action::Left => {
+                    if app.settings_group_focus {
+                        if app.sidebar_expanded {
+                            app.focus = Focus::Sidebar;
+                        }
+                        return;
+                    }
                     ui::settings::cycle_setting(app, false);
                     apply_stream_cache(app);
                     if app.config.save().is_err() {
@@ -1447,6 +1511,10 @@ async fn handle_key_event(
                     }
                 }
                 Action::Right => {
+                    if app.settings_group_focus {
+                        app.settings_group_focus = false;
+                        return;
+                    }
                     ui::settings::cycle_setting(app, true);
                     apply_stream_cache(app);
                     if app.config.save().is_err() {
@@ -1454,6 +1522,10 @@ async fn handle_key_event(
                     }
                 }
                 Action::PlayDefault => {
+                    if app.settings_group_focus {
+                        app.settings_group_focus = false;
+                        return;
+                    }
                     if !ui::settings::open_editor(app) {
                         ui::settings::cycle_setting(app, true);
                         apply_stream_cache(app);
@@ -1730,8 +1802,7 @@ async fn handle_key_event(
                 ensure_screen_loaded(app, tx.clone());
             }
             Action::ToggleStats => {
-                app.player.toggle_stats();
-                app.status_text = "Toggled Stats for Nerds overlay".to_string();
+                dispatch_command(app, AppCommand::Stats, tx.clone());
             }
             Action::StopPlayback => {
                 app.checkpoint_playback(true);
@@ -2809,6 +2880,9 @@ fn activate_sidebar_item(app: &mut App, tx: Sender<AppEvent>) {
 
 fn navigate_to_screen(app: &mut App, screen: Screen, tx: Sender<AppEvent>) {
     app.focus = Focus::Content;
+    if screen == Screen::Settings {
+        app.settings_group_focus = false;
+    }
     if screen == app.screen && !app.items.is_empty() {
         return;
     }
@@ -3037,9 +3111,50 @@ fn advance_queue_at_eof(app: &mut App, tx: Sender<AppEvent>) -> bool {
     true
 }
 
-/// Consume or rotate the queue head only after the player accepts a launch.
-/// A blocked item remains available for retry or explicit removal.
+/// A queue launch is a reservation, not a dequeue. Never mutate a queue
+/// edited while the stream was resolving, and never consume a rejected load.
+fn reconcile_queue_launch(app: &mut App) -> bool {
+    let Some((id, revision)) = app.pending_queue_launch.as_ref() else {
+        return false;
+    };
+    let same_head = app.player.queue.revision() == *revision
+        && app
+            .player
+            .queue
+            .items()
+            .front()
+            .is_some_and(|v| &v.id == id);
+    let same_video = app.player.current_video_id() == Some(id.as_str());
+    if !same_head || !same_video {
+        app.pending_queue_launch = None;
+        return true;
+    }
+    if app.player.status.playback_error.is_some() || app.player.status.stall_error {
+        app.pending_queue_launch = None;
+        app.status_text = "Queue item retained — playback failed; :next retries".into();
+        return true;
+    }
+    if app.player.status_matches_video() && app.player.status.file_loaded {
+        app.pending_queue_launch = None;
+        app.player.queue.pop_next();
+        sync_queue_view(app);
+        app.checkpoint_playback(true);
+        return true;
+    }
+    if !app.player.has_session() {
+        app.pending_queue_launch = None;
+        app.status_text = "Queue item retained — player closed; :next retries".into();
+        return true;
+    }
+    false
+}
+
 fn play_queue_next(app: &mut App, tx: Sender<AppEvent>) {
+    reconcile_queue_launch(app);
+    if app.pending_queue_launch.is_some() {
+        app.status_text = "Queue item is loading".into();
+        return;
+    }
     let Some(video) = app.player.queue.items().front().cloned() else {
         app.status_text = "Queue is empty — use :queue add".into();
         return;
@@ -3050,10 +3165,10 @@ fn play_queue_next(app: &mut App, tx: Sender<AppEvent>) {
                 app.members_modal = Some(yute::app::MembersModal { video });
                 return;
             }
+            let id = video.id.clone();
+            let revision = app.player.queue.revision();
             if try_start_playback(app, video, tx) {
-                app.player.queue.pop_next();
-                sync_queue_view(app);
-                app.checkpoint_playback(true);
+                app.pending_queue_launch = Some((id, revision));
             }
         }
         yute::actions::OpenAction::Unavailable(message) => app.status_text = message.into(),
@@ -3065,8 +3180,23 @@ fn start_playback(app: &mut App, video: VideoCard, tx: Sender<AppEvent>) {
     try_start_playback(app, video, tx);
 }
 
-fn try_start_playback(app: &mut App, mut video: VideoCard, tx: Sender<AppEvent>) -> bool {
+fn try_start_playback(app: &mut App, video: VideoCard, tx: Sender<AppEvent>) -> bool {
+    try_start_playback_at(app, video, tx, None)
+}
+
+fn try_start_playback_at(
+    app: &mut App,
+    mut video: VideoCard,
+    tx: Sender<AppEvent>,
+    position: Option<u64>,
+) -> bool {
+    app.pending_queue_launch = None;
+    app.pending_subtitle = None;
     apply_local_resume(app, &mut video);
+    if let Some(seconds) = position {
+        video.resume_time_sec = Some(seconds);
+        video.progress_pct = None;
+    }
     let id = video.id.clone();
     let previous = app.player.current_video.clone();
     if let Err(_error) = app.player.play_video(video, &app.config) {
@@ -5149,16 +5279,20 @@ fn apply_stream_cache(app: &App) {
         for (name, value) in [
             (
                 "cache-secs",
-                serde_json::json!(app.config.playback.stream_cache_seconds.max(20)),
+                serde_json::json!(app.config.playback.stream_cache_seconds.clamp(5, 120)),
             ),
             (
                 "demuxer-readahead-secs",
-                serde_json::json!(app.config.playback.stream_cache_seconds.max(20)),
+                serde_json::json!(app.config.playback.stream_cache_seconds.clamp(5, 120)),
             ),
             (
                 "demuxer-max-bytes",
+                serde_json::json!(u64::from(app.config.playback.stream_cache_mb()) * 1024 * 1024),
+            ),
+            (
+                "demuxer-max-back-bytes",
                 serde_json::json!(
-                    u64::from(app.config.playback.stream_cache_mb().max(192)) * 1024 * 1024
+                    u64::from(app.config.playback.stream_back_cache_mb()) * 1024 * 1024
                 ),
             ),
         ] {
@@ -5324,16 +5458,30 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
                         for (name, property) in [
                             (
                                 "cache-secs",
-                                serde_json::json!(app.config.playback.stream_cache_seconds.max(20)),
+                                serde_json::json!(app
+                                    .config
+                                    .playback
+                                    .stream_cache_seconds
+                                    .clamp(5, 120)),
                             ),
                             (
                                 "demuxer-readahead-secs",
-                                serde_json::json!(app.config.playback.stream_cache_seconds.max(20)),
+                                serde_json::json!(app
+                                    .config
+                                    .playback
+                                    .stream_cache_seconds
+                                    .clamp(5, 120)),
                             ),
                             (
                                 "demuxer-max-bytes",
                                 serde_json::json!(
-                                    u64::from(app.config.playback.stream_cache_mb().max(192))
+                                    u64::from(app.config.playback.stream_cache_mb()) * 1024 * 1024
+                                ),
+                            ),
+                            (
+                                "demuxer-max-back-bytes",
+                                serde_json::json!(
+                                    u64::from(app.config.playback.stream_back_cache_mb())
                                         * 1024
                                         * 1024
                                 ),
@@ -5535,8 +5683,19 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
             }
         }
         Command::Pause => send_player_command(app, IpcCommand::Pause),
+        Command::Stats => {
+            if app.player.current_video.is_none() {
+                app.status_text = "Play a video first".into();
+            } else {
+                app.show_playback_stats = !(app.screen == Screen::Watch && app.show_playback_stats);
+                app.set_screen(Screen::Watch);
+                app.focus = Focus::Content;
+            }
+        }
         Command::Toggle => send_player_command(app, IpcCommand::TogglePause),
         Command::Stop => {
+            app.pending_queue_launch = None;
+            app.pending_subtitle = None;
             app.checkpoint_playback(true);
             app.sponsor_generation = app.sponsor_generation.wrapping_add(1);
             if let Some(task) = app.sponsor_request.take() {
@@ -5562,60 +5721,23 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
         }
         Command::Speed(value) => set_channel_speed(app, value),
         Command::Subtitles(action) => {
-            if !app.player.status_matches_video() || !app.player.status.file_loaded {
+            app.player.poll_updates();
+            app.pending_subtitle = None;
+            if subtitle_ready(app, &action) {
+                apply_subtitle_action(app, &action);
+            } else if let Some(id) = app
+                .player
+                .current_video_id()
+                .filter(|_| app.player.has_session())
+            {
+                app.pending_subtitle = Some((
+                    id.to_owned(),
+                    action,
+                    std::time::Instant::now() + std::time::Duration::from_secs(3),
+                ));
+                app.status_text = "Waiting for subtitle metadata…".into();
+            } else {
                 app.status_text = "Play a video first".into();
-                return;
-            }
-            let tracks = &app.player.status.subtitle_tracks;
-            match action.as_str() {
-                "list" => {
-                    if tracks.is_empty() {
-                        app.status_text = "No loaded subtitle tracks".into();
-                    } else {
-                        app.command_help = Some(format!(
-                            "Subtitle tracks\n\n{}\n\n:subtitles <track-id> · :subtitles off",
-                            tracks
-                                .iter()
-                                .map(|t| format!(
-                                    "{}  {}  {} {}",
-                                    t.id,
-                                    t.language,
-                                    t.title,
-                                    if t.selected { "(selected)" } else { "" }
-                                ))
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        ));
-                    }
-                }
-                "off" => {
-                    app.player
-                        .send_command(IpcCommand::SetProperty("sid", serde_json::json!("no")));
-                    app.status_text = "Subtitles off".into();
-                }
-                value => {
-                    let chosen = if value == "next" {
-                        tracks
-                            .iter()
-                            .position(|t| t.selected)
-                            .and_then(|i| tracks.get(i + 1))
-                            .or_else(|| tracks.first())
-                    } else {
-                        value
-                            .parse::<u64>()
-                            .ok()
-                            .and_then(|id| tracks.iter().find(|t| t.id == id))
-                    };
-                    if let Some(track) = chosen {
-                        app.player.send_command(IpcCommand::SetProperty(
-                            "sid",
-                            serde_json::json!(track.id),
-                        ));
-                        app.status_text = format!("Subtitle track {}", track.id);
-                    } else {
-                        app.status_text = "Subtitle track unavailable".into();
-                    }
-                }
             }
         }
         Command::SponsorBlock(enabled) => {
@@ -5721,6 +5843,28 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
             .into();
         }
         Command::Chapter(action) => jump_chapter(app, &action),
+        Command::LocalCollection(kind, args) => {
+            if let Err(error) = local_collection_command(app, &kind, &args, tx) {
+                app.status_text = format!("Collections: {error}");
+            }
+        }
+        Command::Transcript(query) => {
+            let result = app
+                .player
+                .current_video_id()
+                .ok_or_else(|| anyhow::anyhow!("Play a local video first"))
+                .and_then(|id| yute::transcript::search_sidecar(std::path::Path::new(id), &query));
+            match result {
+                Ok(rows) if !rows.is_empty() => {
+                    app.command_help = Some(format!(
+                        "Transcript matches (up to 10)\n\n{}\n\n:seek <timestamp>",
+                        rows.join("\n")
+                    ))
+                }
+                Ok(_) => app.status_text = "No transcript matches".into(),
+                Err(error) => app.status_text = format!("Transcript: {error}"),
+            }
+        }
         Command::DeArrow => {
             if app.dearrow_pending {
                 app.status_text = "DeArrow request already pending".into();
@@ -6073,7 +6217,344 @@ fn adjust_channel_speed(app: &mut App, delta: f64) {
     };
     set_channel_speed(app, speed + delta);
 }
+fn subtitle_ready(app: &App, action: &str) -> bool {
+    app.player.status_matches_video()
+        && app.player.status.file_loaded
+        && (action == "off" || !app.player.status.subtitle_tracks.is_empty())
+}
+
+fn reconcile_subtitle_request(app: &mut App) -> bool {
+    let Some((id, action, deadline)) = app.pending_subtitle.take() else {
+        return false;
+    };
+    if app.player.current_video_id() != Some(id.as_str())
+        || !app.player.has_session()
+        || app.player.status.playback_error.is_some()
+        || app.player.status.stall_error
+    {
+        return true;
+    }
+    if subtitle_ready(app, &action) {
+        apply_subtitle_action(app, &action);
+        return true;
+    }
+    if std::time::Instant::now() >= deadline {
+        app.status_text = "Subtitle metadata unavailable; retry :subtitles list".into();
+        return true;
+    }
+    app.pending_subtitle = Some((id, action, deadline));
+    false
+}
+
+fn apply_subtitle_action(app: &mut App, action: &str) {
+    let tracks = &app.player.status.subtitle_tracks;
+    match action {
+        "list" => {
+            if tracks.is_empty() {
+                app.status_text = "No loaded subtitle tracks".into();
+            } else {
+                app.command_help = Some(format!(
+                    "Subtitle tracks\n\n{}\n\n:subtitles <track-id> · :subtitles off",
+                    tracks
+                        .iter()
+                        .map(|t| format!(
+                            "{}  {}  {} {}",
+                            t.id,
+                            t.language,
+                            t.title,
+                            if t.selected { "(selected)" } else { "" }
+                        ))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ));
+            }
+        }
+        "off" => {
+            app.player
+                .send_command(IpcCommand::SetProperty("sid", serde_json::json!("no")));
+            app.status_text = "Subtitles off".into();
+        }
+        value => {
+            let chosen = if value == "next" {
+                tracks
+                    .iter()
+                    .position(|t| t.selected)
+                    .and_then(|i| tracks.get(i + 1))
+                    .or_else(|| tracks.first())
+            } else {
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .and_then(|id| tracks.iter().find(|t| t.id == id))
+            };
+            if let Some(track) = chosen {
+                app.player
+                    .send_command(IpcCommand::SetProperty("sid", serde_json::json!(track.id)));
+                app.status_text = format!("Subtitle track {}", track.id);
+            } else {
+                app.status_text = "Subtitle track unavailable".into();
+            }
+        }
+    }
+}
+
+fn local_collection_command(
+    app: &mut App,
+    kind: &str,
+    args: &str,
+    tx: Sender<AppEvent>,
+) -> anyhow::Result<()> {
+    use anyhow::{ensure, Context};
+    use yute_core::collections::Collections;
+    ensure!(
+        !app.private_session,
+        "Local collections are disabled in private mode"
+    );
+    let path = Collections::path(&app.account_store.cache_namespace())?;
+    let mut state = Collections::load(&path)?;
+    let args: Vec<_> = args.split_whitespace().collect();
+    let clean = |s: &str| {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .take(90)
+            .collect::<String>()
+    };
+    let show = |app: &mut App, title: &str, rows: Vec<String>| {
+        let content = if rows.is_empty() {
+            "Empty".into()
+        } else {
+            rows.join("\n")
+        };
+        app.command_help = Some(format!("{title}\n\n{content}"));
+    };
+    let index = |s: &str| {
+        s.parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .context("Expected a positive item number")
+    };
+    let selected_video = || -> Option<VideoCard> {
+        if app.screen == Screen::Watch {
+            app.player.current_video.clone()
+        } else if let Some(Card::Video(v)) = app.selected_card() {
+            Some(v.clone())
+        } else {
+            None
+        }
+    };
+    match (kind, args.as_slice()) {
+        ("playlist", [] | ["list"]) => show(
+            app,
+            "Local playlists",
+            state
+                .playlists
+                .iter()
+                .map(|(n, v)| format!("{n} ({})", v.len()))
+                .collect(),
+        ),
+        ("playlist", ["add", name]) => {
+            state.add_video(name, selected_video().context("Select a video first")?)?;
+            state.save(&path)?;
+            app.status_text = format!("Added to local playlist {name}");
+        }
+        ("playlist", ["show", name]) => {
+            let videos = state.playlists.get(*name).context("Playlist not found")?;
+            show(
+                app,
+                &format!("Playlist {name} (first 10)"),
+                videos
+                    .iter()
+                    .take(10)
+                    .enumerate()
+                    .map(|(i, v)| format!("{}  {}", i + 1, clean(&v.title)))
+                    .collect(),
+            );
+        }
+        ("playlist", ["queue", name]) => {
+            let videos = state.playlists.get(*name).context("Playlist not found")?;
+            ensure!(
+                videos.len() <= 512usize.saturating_sub(app.player.queue.len()),
+                "Playlist does not fit in queue"
+            );
+            for video in videos {
+                app.player.queue.push_back(video.clone());
+            }
+            sync_queue_view(app);
+            app.checkpoint_playback(true);
+            app.status_text = format!("Queued {} videos", videos.len());
+        }
+        ("playlist", ["remove", name, n]) => {
+            state.remove_video(name, index(n)?)?;
+            state.save(&path)?;
+            app.status_text = "Removed playlist entry".into();
+        }
+        ("bookmark", [] | ["list"]) => show(
+            app,
+            "Bookmarks (first 10)",
+            state
+                .bookmarks
+                .iter()
+                .take(10)
+                .map(|(n, b)| {
+                    format!(
+                        "{n}  {}:{:02}  {}",
+                        b.seconds / 60,
+                        b.seconds % 60,
+                        clean(&b.video.title)
+                    )
+                })
+                .collect(),
+        ),
+        ("bookmark", ["add", name]) => {
+            ensure!(
+                app.player.status_matches_video() && app.player.status.file_loaded,
+                "Play a video first"
+            );
+            let pos = app.player.status.time_pos;
+            ensure!(
+                pos.is_finite() && (0.0..=100_000_000.0).contains(&pos),
+                "Position unavailable"
+            );
+            let video = app
+                .player
+                .current_video
+                .clone()
+                .context("No current video")?;
+            ensure!(
+                video.live == yute::backend::models::LiveState::None,
+                "Bookmarks require non-live media"
+            );
+            state.add_bookmark(name, video, pos.floor() as u64)?;
+            state.save(&path)?;
+            app.status_text = format!("Saved bookmark {name}");
+        }
+        ("bookmark", ["open", name]) => {
+            let b = state.bookmarks.get(*name).context("Bookmark not found")?;
+            if app.player.current_video_id() == Some(b.video.id.as_str())
+                && app.player.status_matches_video()
+                && app.player.is_alive()
+            {
+                app.player
+                    .send_command(IpcCommand::Seek(b.seconds as f64, false));
+                app.status_text = format!("Bookmark {name}: {}s", b.seconds);
+            } else {
+                match yute::actions::activation(&Card::Video(b.video.clone())) {
+                    yute::actions::OpenAction::Play(video)
+                        if video.membership()
+                            != yute::backend::models::MembershipState::MembersOnly =>
+                    {
+                        ensure!(
+                            try_start_playback_at(app, video, tx, Some(b.seconds)),
+                            "Could not start bookmark"
+                        );
+                    }
+                    _ => anyhow::bail!("Bookmark media cannot be opened directly"),
+                }
+            }
+        }
+        ("bookmark", ["remove", name]) => {
+            state.remove_bookmark(name)?;
+            state.save(&path)?;
+            app.status_text = "Removed bookmark".into();
+        }
+        ("group", [] | ["list"]) => show(
+            app,
+            "Channel groups",
+            state
+                .groups
+                .iter()
+                .map(|(n, v)| format!("{n} ({})", v.len()))
+                .collect(),
+        ),
+        ("group", ["add", name]) => {
+            let channel = if let Some(Card::Channel(c)) = app.selected_card() {
+                Some(c.clone())
+            } else if let Some(yute::app::DetailRoute::Channel(route)) = &app.detail_route {
+                Some(route.channel.clone())
+            } else {
+                None
+            };
+            state.add_channel(name, channel.context("Select or open a channel first")?)?;
+            state.save(&path)?;
+            app.status_text = format!("Added channel to {name}");
+        }
+        ("group", ["show", name]) => {
+            let channels = state.groups.get(*name).context("Group not found")?;
+            show(
+                app,
+                &format!("Group {name} (first 10)"),
+                channels
+                    .iter()
+                    .take(10)
+                    .enumerate()
+                    .map(|(i, c)| format!("{}  {}", i + 1, clean(&c.title)))
+                    .collect(),
+            );
+        }
+        ("group", ["open", name, n]) => {
+            let channel = state
+                .groups
+                .get(*name)
+                .and_then(|v| index(n).ok().and_then(|i| v.get(i - 1)))
+                .context("Channel number not found")?
+                .clone();
+            dispatch_open(app, yute::actions::activation(&Card::Channel(channel)), tx);
+        }
+        ("group", ["remove", name, n]) => {
+            state.remove_channel(name, index(n)?)?;
+            state.save(&path)?;
+            app.status_text = "Removed group entry".into();
+        }
+        _ => anyhow::bail!("Use :help local-playlist, :help bookmark or :help group"),
+    }
+    Ok(())
+}
+
 fn jump_chapter(app: &mut App, action: &str) {
+    if action == "list" || action.starts_with("find ") {
+        let query = action
+            .strip_prefix("find ")
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let Some(watch) = app
+            .watch_data
+            .as_ref()
+            .filter(|w| Some(w.video.id.as_str()) == app.player.current_video_id())
+        else {
+            app.status_text = "No loaded YouTube chapter metadata".into();
+            return;
+        };
+        let rows = watch
+            .chapters
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, title))| title.to_lowercase().contains(&query))
+            .take(10)
+            .map(|(i, (time, title))| {
+                format!(
+                    "{}  {}:{:02}  {}",
+                    i + 1,
+                    time / 60,
+                    time % 60,
+                    title
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(100)
+                        .collect::<String>()
+                )
+            })
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            app.status_text = "No chapter matches".into();
+        } else {
+            app.command_help = Some(format!(
+                "Chapters (first 10 matches)\n\n{}\n\n:chapter <number>",
+                rows.join("\n")
+            ));
+        }
+        return;
+    }
     if !app.player.is_alive() {
         app.status_text = "MPV is not active".into();
         return;
@@ -6838,6 +7319,51 @@ mod feed_ui_tests {
         assert_eq!(app.player.queue.items().front().unwrap().id, id);
         assert_eq!(app.player.queue.revision(), revision);
         assert!(app.status_text.contains("upcoming"));
+    }
+
+    #[tokio::test]
+    async fn queue_reservation_commits_only_matching_success_once() {
+        let (mut app, cards) = app_and_cards();
+        let Card::Video(video) = cards[0].clone() else {
+            panic!("video fixture")
+        };
+        let id = video.id.clone();
+        app.player.queue.push_back(video.clone());
+        app.player.current_video = Some(video);
+        app.pending_queue_launch = Some((id.clone(), app.player.queue.revision()));
+        app.player.status.loaded_source = Some(format!("https://www.youtube.com/watch?v={id}"));
+        app.player.status.file_loaded = true;
+        assert!(reconcile_queue_launch(&mut app));
+        assert!(app.player.queue.is_empty());
+        assert!(app.pending_queue_launch.is_none());
+        assert!(!reconcile_queue_launch(&mut app));
+    }
+
+    #[tokio::test]
+    async fn queue_reservation_retains_head_on_async_failure_or_edit() {
+        let (mut app, cards) = app_and_cards();
+        let Card::Video(video) = cards[0].clone() else {
+            panic!("video fixture")
+        };
+        let Card::Video(other) = cards[1].clone() else {
+            panic!("video fixture")
+        };
+        let id = video.id.clone();
+        app.player.queue.push_back(video.clone());
+        app.player.current_video = Some(video);
+        app.pending_queue_launch = Some((id.clone(), app.player.queue.revision()));
+        app.player.status.playback_error = Some("HTTP 403".into());
+        assert!(reconcile_queue_launch(&mut app));
+        assert_eq!(app.player.queue.len(), 1);
+        assert!(app.pending_queue_launch.is_none());
+        app.player.status.playback_error = None;
+        app.pending_queue_launch = Some((id.clone(), app.player.queue.revision()));
+        app.player.queue.push_front(other.clone());
+        app.player.status.loaded_source = Some(format!("https://www.youtube.com/watch?v={id}"));
+        app.player.status.file_loaded = true;
+        assert!(reconcile_queue_launch(&mut app));
+        assert_eq!(app.player.queue.len(), 2);
+        assert_eq!(app.player.queue.items().front().unwrap().id, other.id);
     }
 
     fn app_and_cards() -> (App, Vec<Card>) {
@@ -7696,7 +8222,7 @@ mod feed_ui_tests {
         .await;
         assert!(!app.should_quit);
         assert!(app.confirming_quit);
-        assert!(!app.quit_confirm_yes);
+        assert!(app.quit_confirm_yes);
         handle_key_event(
             &mut app,
             &mut keys,
@@ -7708,7 +8234,7 @@ mod feed_ui_tests {
     }
 
     #[tokio::test]
-    async fn home_q_confirms_from_content_sidebar_and_chips_with_no_default() {
+    async fn home_q_confirms_from_content_sidebar_and_chips_with_yes_default() {
         use crossterm::event::{KeyEvent, KeyModifiers};
         for focus in [Focus::Content, Focus::Sidebar, Focus::Chips] {
             let (mut app, _) = app_and_cards();
@@ -7724,11 +8250,11 @@ mod feed_ui_tests {
             )
             .await;
             assert!(app.confirming_quit, "{focus:?}");
-            assert!(!app.quit_confirm_yes, "No must be selected by default");
+            assert!(app.quit_confirm_yes, "Yes must be selected by default");
             handle_key_event(
                 &mut app,
                 &mut keys,
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
                 tx.clone(),
             )
             .await;
@@ -7744,12 +8270,73 @@ mod feed_ui_tests {
             handle_key_event(
                 &mut app,
                 &mut keys,
-                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
                 tx,
             )
             .await;
             assert!(app.should_quit);
         }
+    }
+
+    #[tokio::test]
+    async fn numbered_focus_and_route_history_do_not_move_sidebar_cursor() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let (mut app, _) = app_and_cards();
+        app.transition(Screen::Settings, false);
+        let mut keys = KeymapState::new();
+        let (tx, _) = channel(8);
+        for (key, expected, groups) in [
+            ('1', Focus::Sidebar, false),
+            ('2', Focus::Content, true),
+            ('3', Focus::Content, false),
+        ] {
+            handle_key_event(
+                &mut app,
+                &mut keys,
+                KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
+                tx.clone(),
+            )
+            .await;
+            assert_eq!(app.focus, expected);
+            assert_eq!(app.settings_group_focus, groups);
+        }
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        let before = app.config.playback.max_resolution.clone();
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            tx.clone(),
+        )
+        .await;
+        assert!(!app.settings_group_focus);
+        assert_eq!(app.config.playback.max_resolution, before);
+        app.focus = Focus::Sidebar;
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::SHIFT),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.screen, Screen::Search);
+        assert_eq!(app.focus, Focus::Content);
+        app.focus = Focus::Sidebar;
+        handle_key_event(
+            &mut app,
+            &mut keys,
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::SHIFT),
+            tx.clone(),
+        )
+        .await;
+        assert_eq!(app.screen, Screen::Settings);
+        assert_eq!(app.focus, Focus::Content);
     }
 
     #[tokio::test]

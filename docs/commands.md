@@ -13,7 +13,11 @@ Press `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry pr
 | `:ab-loop <start> <end>\|off` | — | Repeat a section using seconds or mm:ss timestamps. |
 | `:audio-only on\|off` | — | Prefer audio-only streams on subsequent direct MPV playback. |
 | `:speed <0.25..4>` | — | Set playback speed and remember it for this channel. |
-| `:chapter next\|prev\|<number>` | — | Jump to a chapter (one-based number). |
+| `:chapter next\|prev\|<number>\|list\|find <text>` | — | Jump to or search video chapters. |
+| `:transcript <text>` | — | Search a local SRT or VTT sidecar for the current local video. |
+| `:local-playlist list\|add <name>\|show <name>\|queue <name>\|remove <name> <number>` | `:lp` | Manage local playlists and append them to the queue. |
+| `:bookmark list\|add <name>\|open <name>\|remove <name>` | `:bm` | Save and reopen a playback timestamp locally. |
+| `:group list\|add <name>\|show <name>\|open <name> <number>\|remove <name> <number>` | — | Organize and open local channel groups. |
 | `:dearrow` | — | Request optional community title and thumbnail for the selected video; sends its ID hash to DeArrow. |
 | `:play-select` | — | Choose available video or audio streams for the selected video. |
 | `:audio` | — | Choose original audio streams for this playback only. |
@@ -42,6 +46,7 @@ Press `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry pr
 | `:channel` | — | Open the selected item's channel when its channel ID is available. |
 | `:playlist` | — | Open the selected playlist, without autoplay. |
 | `:play` | — | Activate the selected item; resume current playback if no item is selected. |
+| `:stats` | — | Toggle native playback diagnostics in Watch. |
 | `:pause` | — | Pause yute-managed MPV. |
 | `:toggle` | — | Toggle pause in yute-managed MPV. |
 | `:stop` | — | Stop playback. |

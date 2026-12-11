@@ -28,6 +28,12 @@ Generated from the key registries in `crates/yute/src/keymap.rs`. Contextual Hel
 | `zz` | Normal | Center selected row |
 | `zt` | Normal | Align selected row to top |
 | `zb` | Normal | Align selected row to bottom |
+| `1` | Normal | Focus navigation (Settings/Watch) |
+| `Alt-1` | Normal | Focus navigation sidebar |
+| `2` | Normal | Focus groups or video (Settings/Watch) |
+| `Alt-2` | Normal | Focus main pane or groups |
+| `3` | Normal | Focus preferences or comments (Settings/Watch) |
+| `Alt-3` | Normal | Focus preferences or comments |
 | `h` | Normal | Previous column |
 | `j` | Normal | Next row |
 | `k` | Normal | Previous row |

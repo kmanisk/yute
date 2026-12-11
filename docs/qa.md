@@ -133,7 +133,7 @@ human QA; environment hints are not graphics-negotiation proof.
 - [ ] Like/dislike on a focused comment resolves the detail continuation first and toggles the correct server action.
 - [ ] Image attachments render through the selected graphics protocol; GIFs/WebP animate only while visible and stop driving redraws after leaving Comments.
 - [ ] With a freshly authorized TV OAuth account, `n` posts a top-level comment and `r` posts a thread reply; local state changes only after YouTube acknowledges the write. Older tokens should show the one-time `:account add` write-scope re-login message instead of fake success.
-- [ ] On Home, plain `q` opens the quit modal with No selected; on other routes it stays unbound unless configured. Esc/Shift-H navigate back; `:q` and Ctrl+C quit immediately when idle but confirm while playback/download is active; `yy`, `zz`, `v`, `Space e`, and Alt-e work.
+- [ ] On Home, plain `q` opens the quit modal with Yes selected; on other routes it stays unbound unless configured. Esc/Shift-H navigate back; `:q` and Ctrl+C quit immediately when idle but confirm while playback/download is active; `yy`, `zz`, `v`, `Space e`, and Alt-e work.
 - [ ] Local works with networking disabled and recursively discovers media under `[downloads].directory`.
 - [ ] With `MPV seekbar` off, MPV keeps slim OSC transport controls without the draggable seekbar; repeated large seeks must not produce a seek storm. Run `yute doctor --seek-test <id>` with `--seek-engine mpv|proxy|auto --seek-cache 20` on AV1/VP9/H.264 samples. Direct failures must remain bounded, proxy must serve only loopback finite ranges, and Auto may switch at most once per persistent stall while preserving the requested target. Inspect sanitized diagnostics and `~/.cache/yute/mpv.log` on failure.
 
@@ -200,3 +200,15 @@ The first Linux x86-64 release uses the RC9 optimized TUI build. Validation: for
 Isolated real MPV fixtures verified queue persistence and EOF advancement, resume after relaunch, rewind clearing old progress, subtitle selection, one-minute sleep without queue advancement, temporary private-profile isolation and terminal restoration on exit/signals. The release executable was built with `cargo build --locked --release -p yute`. No new dependencies or background services were introduced in the RC9 pass.
 
 Remaining limitations: remote SponsorBlock skip and remote subtitle availability, real authenticated-account switching, asynchronous playback failure after queue launch acceptance, full release-mode test suite and extended playback performance are not qualified.
+
+## 0.1.1-rc.1
+
+The local candidate retains the explicit Intel playback mode and adds opt-in mode-aware automatic selection, selective chat script loading and queue reservation through MPV file-loaded confirmation. The full workspace suite passed 305 tests (8 opt-in ignored), strict core/TUI Clippy and release build. Isolated MPV/PTy fixtures verified missing-file failure retention followed by successful retry, queue advancement and persistence, resume, subtitles, private isolation, terminal restoration and automatic Intel mode on the current NVIDIA-driven panel. Actual Hybrid and battery comparison remain unqualified; the default is unchanged.
+
+## 0.1.1-rc.2
+
+308 workspace tests passed (8 opt-in ignored), workspace check, strict Clippy and optimized build passed. Retained-image budget eviction/replacement and native stats IPC/render tests passed. Actual MPV diagnostics toggle and missing-file retry passed. Session/terminal/Intel fixtures passed with a one-second subtitle readiness margin; the unmodified session fixture failed at immediate subtitle selection twice, so that timing window remains unqualified. No thumbnail-heavy process RSS A/B, Hybrid or battery qualification yet.
+
+## 0.1.1 release qualification
+
+RC3 passed 310 workspace tests and RC4/RC5 passed 312 (8 opt-in ignored), strict core/TUI Clippy and locked optimized builds. RC5 isolated MPV/PTy fixtures verified subtitle selection without the previous readiness delay, local playlists and queue append, bookmark seek and reopen across launches, private isolation, failed-load retry, native stats, terminal restoration, and Intel hardware decoding with selective script loading. Synthetic 1080p60 MPV PSS was 178319 KiB; offline terminal first-frame median 3.4 ms (n=4). Earlier real YouTube codec, ten-minute seek soak, and fallback results are retained in local handoff evidence. Intel automatic selection is opt-in; battery/Hybrid topology, remote captions, live chat content, authenticated switching, remote SponsorBlock and thumbnail-heavy RSS comparison remain unqualified. Local collection writes are atomic but not coordinated across simultaneous processes. GUI package is not published.

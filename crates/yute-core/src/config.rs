@@ -78,6 +78,8 @@ pub struct KeyConfig {
     pub copy_url: String,
     pub center: String,
     pub quit: String,
+    /// Extra Alt-letter aliases for named safe actions.
+    pub shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for KeyConfig {
@@ -88,6 +90,7 @@ impl Default for KeyConfig {
             copy_url: "yy".into(),
             center: "zz".into(),
             quit: String::new(),
+            shortcuts: Default::default(),
         }
     }
 }
@@ -282,7 +285,7 @@ pub struct PlaybackConfig {
 }
 
 fn default_stream_cache() -> u16 {
-    60
+    20
 }
 
 fn default_max_resolution() -> String {
@@ -327,13 +330,30 @@ impl PlaybackConfig {
     /// Bounded memory budget paired with the selected readahead horizon.
     pub fn stream_cache_mb(&self) -> u16 {
         match self.stream_cache_seconds {
-            0..=10 => 64,
-            11..=20 => 128,
-            21..=45 => 192,
+            0..=10
+                if matches!(self.hwdec.as_str(), "intel-vaapi" | "auto")
+                    && !self.use_user_mpv_config =>
+            {
+                48
+            }
+            0..=10 => 32,
+            11..=20 => 64,
+            21..=30 => 96,
+            31..=45 => 128,
             46..=60 => 256,
             61..=90 => 384,
             _ => 512,
         }
+    }
+
+    pub fn stream_back_cache_mb(&self) -> u16 {
+        if matches!(self.hwdec.as_str(), "intel-vaapi" | "auto")
+            && !self.use_user_mpv_config
+            && self.stream_cache_seconds <= 10
+        {
+            return 8;
+        }
+        (self.stream_cache_mb() / 4).clamp(8, 64)
     }
 
     /// Manual selectors remain untouched. No extra resolver process is needed:

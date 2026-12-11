@@ -9,7 +9,9 @@ Browse in the terminal and play video in external MPV.
 ## Install
 
 ```sh
-cargo install --git https://github.com/kmanisk/yute yute
+cargo install --locked yute
+# or from the repository
+cargo install --locked --git https://github.com/kmanisk/yute yute
 ```
 
 Runtime requirements:

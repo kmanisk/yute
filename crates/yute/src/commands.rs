@@ -17,6 +17,7 @@ pub enum Command {
     Playlist,
     Play,
     Pause,
+    Stats,
     Toggle,
     Stop,
     Next,
@@ -24,6 +25,8 @@ pub enum Command {
     Seek(f64, bool),
     Speed(f64),
     Chapter(String),
+    Transcript(String),
+    LocalCollection(String, String),
     Repeat(bool),
     AbLoop(Option<(f64, f64)>),
     AudioOnly(bool),
@@ -209,8 +212,14 @@ fn set_command(args: &str) -> Result<Command, String> {
             _ => return Err("audio-codec must be auto|opus|aac".into()),
         },
         "hwdec" => match value {
-            "auto-safe" | "auto" | "no" | "nvdec" | "vaapi" | "vulkan" => {}
-            _ => return Err("hwdec must be auto-safe|auto|no|nvdec|vaapi|vulkan".into()),
+            "auto-safe" | "auto" | "no" | "nvdec" | "nvdec-copy" | "intel-vaapi" | "vaapi"
+            | "vulkan" => {}
+            _ => {
+                return Err(
+                    "hwdec must be auto-safe|auto|no|nvdec|nvdec-copy|intel-vaapi|vaapi|vulkan"
+                        .into(),
+                )
+            }
         },
         "action-bar" => match value {
             "auto" | "off" => {}
@@ -320,7 +329,11 @@ pub static REGISTRY: &[Spec] = &[
     Spec { name:"ab-loop", aliases:&[], usage:"ab-loop <start> <end>|off", description:"Repeat a section using seconds or mm:ss timestamps.", parse:ab_loop },
     Spec { name:"audio-only", aliases:&[], usage:"audio-only on|off", description:"Prefer audio-only streams on subsequent direct MPV playback.", parse:|a| on_off(a,Command::AudioOnly) },
     Spec { name:"speed", aliases:&[], usage:"speed <0.25..4>", description:"Set playback speed and remember it for this channel.", parse:|a| { let v=finite_number(a)?; if (0.25..=4.0).contains(&v) { Ok(Command::Speed(v)) } else { Err("Speed must be 0.25..4".into()) } } },
-    Spec { name:"chapter", aliases:&[], usage:"chapter next|prev|<number>", description:"Jump to a chapter (one-based number).", parse:|a| if matches!(a,"next"|"prev") || a.parse::<usize>().is_ok_and(|n| n>0) { Ok(Command::Chapter(a.into())) } else { Err("Usage: :chapter next|prev|<number>".into()) } },
+    Spec { name:"chapter", aliases:&[], usage:"chapter next|prev|<number>|list|find <text>", description:"Jump to or search video chapters.", parse:|a| if matches!(a,"next"|"prev"|"list") || a.strip_prefix("find ").is_some_and(|q| !q.trim().is_empty()) || a.parse::<usize>().is_ok_and(|n| n>0) { Ok(Command::Chapter(a.into())) } else { Err("Usage: :chapter next|prev|<number>|list|find <text>".into()) } },
+    Spec { name:"transcript", aliases:&[], usage:"transcript <text>", description:"Search a local SRT or VTT sidecar for the current local video.", parse:|a| if !a.trim().is_empty() && a.len() <= 256 { Ok(Command::Transcript(a.into())) } else { Err("Usage: :transcript <text>".into()) } },
+    Spec { name:"local-playlist", aliases:&["lp"], usage:"local-playlist list|add <name>|show <name>|queue <name>|remove <name> <number>", description:"Manage local playlists and append them to the queue.", parse:|a| Ok(Command::LocalCollection("playlist".into(),a.into())) },
+    Spec { name:"bookmark", aliases:&["bm"], usage:"bookmark list|add <name>|open <name>|remove <name>", description:"Save and reopen a playback timestamp locally.", parse:|a| Ok(Command::LocalCollection("bookmark".into(),a.into())) },
+    Spec { name:"group", aliases:&[], usage:"group list|add <name>|show <name>|open <name> <number>|remove <name> <number>", description:"Organize and open local channel groups.", parse:|a| Ok(Command::LocalCollection("group".into(),a.into())) },
     Spec { name:"dearrow", aliases:&[], usage:"dearrow", description:"Request optional community title and thumbnail for the selected video; sends its ID hash to DeArrow.", parse:|a| no_args(a,Command::DeArrow) },
     Spec { name:"play-select", aliases:&[], usage:"play-select", description:"Choose available video or audio streams for the selected video.", parse:|a| if a.is_empty() {Ok(Command::PlaySelect)} else {Err("Usage: :play-select".into())} },
     Spec { name:"audio", aliases:&[], usage:"audio", description:"Choose original audio streams for this playback only.", parse:|a| if a.is_empty() {Ok(Command::Audio)} else {Err("Usage: :audio".into())} },
@@ -349,6 +362,7 @@ pub static REGISTRY: &[Spec] = &[
     Spec { name:"channel", aliases:&[], usage:"channel", description:"Open the selected item's channel when its channel ID is available.", parse:|a| no_args(a,Command::Channel) },
     Spec { name:"playlist", aliases:&[], usage:"playlist", description:"Open the selected playlist, without autoplay.", parse:|a| no_args(a,Command::Playlist) },
     Spec { name:"play", aliases:&[], usage:"play", description:"Activate the selected item; resume current playback if no item is selected.", parse:|a| no_args(a,Command::Play) },
+    Spec { name:"stats", aliases:&[], usage:"stats", description:"Toggle native playback diagnostics in Watch.", parse:|a| no_args(a,Command::Stats) },
     Spec { name:"pause", aliases:&[], usage:"pause", description:"Pause yute-managed MPV.", parse:|a| no_args(a,Command::Pause) },
     Spec { name:"toggle", aliases:&[], usage:"toggle", description:"Toggle pause in yute-managed MPV.", parse:|a| no_args(a,Command::Toggle) },
     Spec { name:"stop", aliases:&[], usage:"stop", description:"Stop playback.", parse:|a| no_args(a,Command::Stop) },
@@ -501,7 +515,16 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
         ("set audio-codec", &["auto", "opus", "aac"]),
         (
             "set hwdec",
-            &["auto-safe", "auto", "no", "nvdec", "vaapi", "vulkan"],
+            &[
+                "auto-safe",
+                "auto",
+                "no",
+                "nvdec",
+                "nvdec-copy",
+                "intel-vaapi",
+                "vaapi",
+                "vulkan",
+            ],
         ),
         (
             "set cache-seconds",

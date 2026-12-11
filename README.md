@@ -37,6 +37,7 @@ Yute keeps discovery, navigation, account views and queue management inside the 
 - **External MPV** — playback stays in a real media player while Yute remains responsive and browsable.
 - **Account-aware feeds** — Anonymous, saved TV OAuth identities and explicit re-login states are isolated cleanly.
 - **Command mode** — completion plus 200-entry per-account persistent command/search history expose power-user actions without permanent chrome.
+- **Local collections and playback diagnostics** — named playlists, timestamp bookmarks, channel groups, native statistics, optional Intel playback and bounded thumbnail retention.
 - **No daemon, webview or Electron** — an event-driven terminal client with near-zero idle redraw overhead.
 
 ## Screenshots
@@ -75,17 +76,23 @@ The sidebar can be shown when needed and gives fast access to Home, Subscription
 - optional: `ffmpeg` / `ffprobe` for local-media metadata and explicit audio conversions
 - optional: `wl-copy` or `xclip` for clipboard integration
 
+### From crates.io
+
+```sh
+cargo install --locked yute
+```
+
 ### From GitHub
 
 ```sh
-cargo install --git https://github.com/kmanisk/yute yute
+cargo install --locked --git https://github.com/kmanisk/yute yute
 ```
 
 ### Arch Linux / CachyOS
 
 ```sh
 sudo pacman -S mpv yt-dlp
-cargo install --git https://github.com/kmanisk/yute yute
+cargo install --locked --git https://github.com/kmanisk/yute yute
 ```
 
 ### Build from source
@@ -96,8 +103,6 @@ cd yute
 cargo build --release -p yute
 install -Dm755 target/release/yute ~/.local/bin/yute
 ```
-
-`cargo install yute` will become the shortest path after the first crates.io release.
 
 ## First run
 
@@ -151,6 +156,8 @@ Normal mode is the default.
 | `g,` | Settings (`go` remains compatible) |
 | `Space e` / `Alt-e` / `b` | Show, focus or hide the sidebar |
 | `Tab` | Cycle pane focus |
+| `1/2/3` | Settings: navigation / groups / preferences; Watch: navigation / video / comments |
+| `Alt-1/2/3` | Direct pane focus without consuming numeric counts in feeds |
 | `gg` / `G` | First / last item |
 | `Ctrl-d` / `Ctrl-u` | Half-page down / up |
 | `Shift-J/K` | Next / previous content filter |
@@ -163,7 +170,7 @@ Normal mode is the default.
 | `v` | Toggle grid/list view live |
 | `zz` | Center the selected row |
 | `?` | Contextual Help: Context / All keys / Commands / Search |
-| `q` on Home | Quit confirmation, with **No** selected by default |
+| `q` on Home | Quit confirmation, with **Yes** selected by default |
 | `Esc` / `Shift-H` | Previous route / route history back |
 | `:q` / `:quit` / `Ctrl-c` | Quit; asks for confirmation while playback or a download is active |
 

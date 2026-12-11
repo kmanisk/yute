@@ -16,3 +16,5 @@ pub mod doctor;
 pub mod downloads;
 
 pub mod search;
+
+pub mod collections;

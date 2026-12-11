@@ -276,3 +276,36 @@ fn terminal_theme_has_semantic_members_badge() {
     let theme = yute::theme::Theme::terminal();
     assert_eq!(theme.style("badge_members").fg, Some(Color::Green));
 }
+
+#[test]
+fn help_uses_theme_foreground_without_inverse_key_columns() {
+    for theme in [
+        Theme::terminal(),
+        Theme::parse(include_str!("../themes/gruvbox-dark.toml"), caps()).unwrap(),
+        Theme::parse(include_str!("../themes/gruvbox-light.toml"), caps()).unwrap(),
+    ] {
+        let mut app = app();
+        app.screen = Screen::Help;
+        app.theme = theme;
+        for tab in 0..4 {
+            app.help_tab = tab;
+            let mut term = Terminal::new(TestBackend::new(135, 32)).unwrap();
+            term.draw(|f| ui::draw(f, &mut app)).unwrap();
+            let selection = app.theme.style("selection");
+            let accent = app.theme.style("accent");
+            assert!(term.backend().buffer().content.iter().any(|cell| !cell
+                .symbol()
+                .trim()
+                .is_empty()
+                && Some(cell.fg) == accent.fg));
+            if selection.bg != Some(app.theme.bg) && selection.bg.is_some() {
+                assert!(!term
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .any(|cell| Some(cell.bg) == selection.bg && !cell.symbol().trim().is_empty()));
+            }
+        }
+    }
+}

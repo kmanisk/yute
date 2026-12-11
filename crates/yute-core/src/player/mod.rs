@@ -1,4 +1,5 @@
 pub mod diagnostics;
+mod intel;
 pub mod ipc;
 pub mod mpvconf;
 pub mod network;
@@ -190,8 +191,17 @@ impl Player {
 
     fn start_window_playback(&mut self, url: &str, cfg: &Config) -> Result<()> {
         self.stop();
-        self.profile
-            .setup_default_configs(None, Some(&cfg.playback.hwdec))?;
+        let intel_plan =
+            intel::PlaybackPlan::resolve(&cfg.playback.hwdec, cfg.playback.use_user_mpv_config)?;
+        self.profile.setup_default_configs(
+            None,
+            Some(
+                intel_plan
+                    .as_ref()
+                    .map(|plan| plan.hwdec())
+                    .unwrap_or(&cfg.playback.hwdec),
+            ),
+        )?;
 
         let sock_path = generate_socket_path();
         if sock_path.exists() {
@@ -253,29 +263,58 @@ impl Player {
             // User MPV mode: Let user's ~/.config/mpv/mpv.conf and input.conf control vo, hwdec, shaders, scripts
         } else {
             // Dedicated yute profile mode
-            cmd.arg(format!("--config-dir={}", self.profile.dir.display()))
-                .arg(format!("--hwdec={hwdec}"))
-                .arg("--vo=gpu-next")
-                .arg("--cache=yes")
+            if let Some(plan) = &intel_plan {
+                // Dedicated profile keeps Yute's input map and subtitle preferences;
+                // never load the user's desktop MPV profile.
+                plan.configure(&mut cmd);
+                cmd.arg("--no-config")
+                    .arg(format!(
+                        "--input-conf={}",
+                        self.profile.dir.join("input.conf").display()
+                    ))
+                    .args([
+                        "--sub-auto=fuzzy",
+                        "--sub-visibility=yes",
+                        "--load-stats-overlay=no",
+                    ]);
+                if cfg.playback.subtitle_language == "auto" {
+                    cmd.arg("--slang=en,eng,en-US,en-GB,hi,hin");
+                }
+                if !cfg.playback.osd_bar {
+                    cmd.arg("--osc=no");
+                }
+                // Only the existing, explicitly selected chat integration is loaded.
+                // Native Rust SponsorBlock remains the sole sponsor-skip owner.
+                let chat = self.profile.dir.join("scripts/youtube-chat.lua");
+                if cfg.chat.mode == "script" && chat.is_file() {
+                    cmd.arg(format!("--script={}", chat.display()))
+                        .arg("--script-opts-append=mpv-youtube-chat-auto-load=no");
+                }
+            } else {
+                cmd.arg(format!("--config-dir={}", self.profile.dir.display()))
+                    .arg(format!("--hwdec={hwdec}"))
+                    .arg("--vo=gpu-next");
+            }
+            cmd.arg("--cache=yes")
                 // Keep a bounded but generous seek cache. Large YouTube DASH
                 // jumps otherwise discard almost everything and can sit waiting
                 // on a fresh range request for far too long.
                 .arg(format!(
                     "--demuxer-max-bytes={}MiB",
-                    cfg.playback.stream_cache_mb().max(192)
+                    cfg.playback.stream_cache_mb()
                 ))
-                .arg("--demuxer-max-back-bytes=96MiB")
+                .arg(format!("--demuxer-max-back-bytes={}MiB", cfg.playback.stream_back_cache_mb()))
                 .arg(format!(
                     "--cache-secs={}",
-                    cfg.playback.stream_cache_seconds.clamp(20, 120)
+                    cfg.playback.stream_cache_seconds.clamp(5, 120)
                 ))
                 .arg(format!(
                     "--demuxer-readahead-secs={}",
-                    cfg.playback.stream_cache_seconds.clamp(20, 120)
+                    cfg.playback.stream_cache_seconds.clamp(5, 120)
                 ))
                 .arg("--cache-pause=yes")
                 .arg("--cache-pause-wait=0.5")
-                .arg("--stream-buffer-size=4MiB")
+                .arg("--stream-buffer-size=1MiB")
                 .arg("--network-timeout=12")
                 .arg("--stream-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_streamed=1,reconnect_delay_max=2,reconnect_max_retries=6,reconnect_delay_total_max=12")
                 .arg("--demuxer-seekable-cache=yes")

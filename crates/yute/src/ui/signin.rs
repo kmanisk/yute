@@ -13,7 +13,7 @@ pub struct LoginModal {
     code: String,
     url: String,
     remaining: u64,
-    qr: String,
+    qr: Option<qrcode::QrCode>,
 }
 impl LoginModal {
     pub fn new(cancelled: CancellationToken) -> Self {
@@ -22,7 +22,7 @@ impl LoginModal {
             code: String::new(),
             url: String::new(),
             remaining: 0,
-            qr: String::new(),
+            qr: None,
         }
     }
     pub fn update(&mut self, event: LoginEvent) {
@@ -33,7 +33,7 @@ impl LoginModal {
                 expires_in,
             } => {
                 self.code = user_code;
-                self.qr = qr_text(&verification_url);
+                self.qr = qrcode::QrCode::new(verification_url.as_bytes()).ok();
                 self.url = verification_url;
                 self.remaining = expires_in;
             }
@@ -45,29 +45,55 @@ pub fn qr_text(url: &str) -> String {
     let Ok(qr) = qrcode::QrCode::new(url.as_bytes()) else {
         return String::new();
     };
-    let width = qr.width() as i32;
-    let dark = |x: i32, y: i32| {
-        x >= 0
-            && y >= 0
-            && x < width
-            && y < width
-            && qr[(x as usize, y as usize)] == qrcode::Color::Dark
+    let modules = qr.width() + 8;
+    qr_cells(&qr, modules, modules.div_ceil(2))
+}
+
+// The terminal's physical cells may be much taller than twice their width.
+// Resample the complete QR (including the four-module quiet zone) into a
+// square in physical pixels; never downsample below one sample per module.
+fn qr_cells(qr: &qrcode::QrCode, cols: usize, rows: usize) -> String {
+    let modules = qr.width() + 8;
+    let dark = |x: usize, y: usize| {
+        let x = x * modules / cols;
+        let y = y * modules / (rows * 2);
+        x >= 4
+            && y >= 4
+            && x < modules - 4
+            && y < modules - 4
+            && qr[(x - 4, y - 4)] == qrcode::Color::Dark
     };
-    let mut lines = Vec::new();
-    for y in (-4..width + 4).step_by(2) {
-        lines.push(
-            (-4..width + 4)
-                .map(|x| match (dark(x, y), dark(x, y + 1)) {
+    (0..rows)
+        .map(|row| {
+            (0..cols)
+                .map(|col| match (dark(col, row * 2), dark(col, row * 2 + 1)) {
                     (true, true) => '█',
                     (true, false) => '▀',
                     (false, true) => '▄',
                     _ => ' ',
                 })
-                .collect::<String>(),
-        );
-    }
-    lines.join("\n")
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
+fn square_geometry(
+    modules: usize,
+    width: u16,
+    height: u16,
+    cell_w: f32,
+    cell_h: f32,
+) -> Option<(u16, u16)> {
+    let (cw, ch) = if cell_w.is_finite() && cell_h.is_finite() && cell_w > 0.0 && cell_h > 0.0 {
+        (cell_w, cell_h)
+    } else {
+        (1.0, 2.0)
+    };
+    let rows = ((f32::from(width) * cw / ch).floor() as u16).min(height);
+    let cols = ((f32::from(rows) * ch / cw).round() as u16).min(width);
+    (usize::from(cols) >= modules && usize::from(rows) * 2 >= modules).then_some((cols, rows))
+}
+
 pub fn modal_area(app: &App, area: Rect) -> Option<Rect> {
     app.login_modal.as_ref()?;
     let width = area.width.saturating_sub(4).min(64);
@@ -116,16 +142,25 @@ pub fn render(f: &mut Frame, app: &App) {
             3.min(inner.height),
         ),
     );
-    let rows = modal.qr.lines().count() as u16;
-    let cols = modal
-        .qr
-        .lines()
-        .next()
-        .map_or(0, |line| line.chars().count()) as u16;
-    if rows + 4 <= inner.height && cols <= inner.width {
+    if let Some((qr, (cols, rows))) = modal.qr.as_ref().and_then(|qr| {
+        square_geometry(
+            qr.width() + 8,
+            inner.width,
+            inner.height.saturating_sub(4),
+            app.cell_w_px,
+            app.cell_h_px,
+        )
+        .map(|size| (qr, size))
+    }) {
+        let text = qr_cells(qr, usize::from(cols), usize::from(rows));
         f.render_widget(
-            Paragraph::new(modal.qr.as_str()).style(crate::theme::qr_style()),
-            Rect::new(inner.x + (inner.width - cols) / 2, inner.y + 4, cols, rows),
+            Paragraph::new(text).style(crate::theme::qr_style()),
+            Rect::new(
+                inner.x + (inner.width - cols) / 2,
+                inner.y + 4 + (inner.height - 4 - rows) / 2,
+                cols,
+                rows,
+            ),
         );
     } else if inner.height > 4 {
         f.render_widget(Paragraph::new("Open the address above on another device.\nEnlarge this terminal to see the QR code.").wrap(ratatui::widgets::Wrap{trim:true}),Rect::new(inner.x+1,inner.y+4,inner.width.saturating_sub(2),inner.height-4));
@@ -133,6 +168,56 @@ pub fn render(f: &mut Frame, app: &App) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn physical_qr_is_square_and_small_terminal_falls_back() {
+        let (cols, rows) = super::square_geometry(37, 62, 23, 11., 29.).unwrap();
+        assert!((f32::from(cols) * 11. - f32::from(rows) * 29.).abs() <= 11.);
+        assert!(super::square_geometry(37, 20, 10, 11., 29.).is_none());
+    }
+    // Optional host integration test; no decoder is required to build or run Yute.
+    #[test]
+    #[ignore = "requires zbarimg installed on the test host"]
+    fn square_qr_decodes_at_terminal_cell_ratios() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let url = "https://www.google.com/device";
+        let qr = qrcode::QrCode::new(url.as_bytes()).unwrap();
+        for (cw, ch) in [(11usize, 29usize), (8, 16), (15, 38)] {
+            let (cols, rows) =
+                super::square_geometry(qr.width() + 8, 62, 23, cw as f32, ch as f32).unwrap();
+            let text = super::qr_cells(&qr, usize::from(cols), usize::from(rows));
+            let (w, h) = (usize::from(cols) * cw, usize::from(rows) * ch);
+            let mut pixels = vec![255u8; w * h];
+            for (row, line) in text.lines().enumerate() {
+                for (col, glyph) in line.chars().enumerate() {
+                    for dy in 0..ch {
+                        let black = glyph == '█'
+                            || (glyph == '▀' && dy < ch / 2)
+                            || (glyph == '▄' && dy >= ch / 2);
+                        if black {
+                            pixels[(row * ch + dy) * w + col * cw
+                                ..(row * ch + dy) * w + (col + 1) * cw]
+                                .fill(0);
+                        }
+                    }
+                }
+            }
+            let mut proc = Command::new("zbarimg")
+                .args(["--quiet", "--raw", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut stdin = proc.stdin.take().unwrap();
+            write!(stdin, "P5\n{w} {h}\n255\n").unwrap();
+            stdin.write_all(&pixels).unwrap();
+            drop(stdin);
+            let out = proc.wait_with_output().unwrap();
+            assert!(out.status.success(), "QR decode failed at {cw}x{ch}");
+            assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), url);
+        }
+    }
     #[test]
     fn qr_has_quiet_zone_and_half_block_modules() {
         let qr = super::qr_text("https://youtube.com/activate");

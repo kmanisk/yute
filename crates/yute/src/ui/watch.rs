@@ -174,6 +174,19 @@ pub fn render_watch(f: &mut Frame, app: &mut App, area: Rect) {
         .style(app.theme.style("status")),
         layout.header,
     );
+    if app.show_playback_stats {
+        render_stats(
+            f,
+            app,
+            Rect::new(
+                area.x,
+                layout.header.bottom(),
+                area.width,
+                area.bottom().saturating_sub(layout.header.bottom()),
+            ),
+        );
+        return;
+    }
     if wide {
         render_heading(f, app, layout.video);
         render_playback(f, app, layout.playback);
@@ -238,6 +251,81 @@ pub fn render_watch(f: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 }
+fn stats_lines(state: &yute_core::player::ipc::PlaybackStatus) -> Vec<String> {
+    let number = |value: Option<u64>| value.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
+    let rate = |value: Option<f64>| {
+        value
+            .map(|v| format!("{:.2} Mb/s", v / 1_000_000.0))
+            .unwrap_or_else(|| "—".into())
+    };
+    let dimensions = match (state.video_width, state.video_height) {
+        (Some(w), Some(h)) => format!("{w}×{h}"),
+        _ => "—".into(),
+    };
+    vec![
+        format!(
+            "Video      {dimensions} · {} fps · {}",
+            state
+                .video_fps
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "—".into()),
+            state.video_codec.as_deref().unwrap_or("—")
+        ),
+        format!("Decoder    {}", state.hwdec.as_deref().unwrap_or("—")),
+        format!(
+            "Renderer   {}",
+            state.video_output.as_deref().unwrap_or("—")
+        ),
+        format!(
+            "Bitrate    Video {} · Audio {}",
+            rate(state.video_bitrate),
+            rate(state.audio_bitrate)
+        ),
+        format!(
+            "Drops      Output {} · Decoder {}",
+            number(state.dropped_frames),
+            number(state.decoder_dropped_frames)
+        ),
+        format!(
+            "Buffer     {:.1} s · {}",
+            state.cache_duration.max(0.0),
+            state
+                .cache_buffering_state
+                .map(|v| format!("{v:.0}%"))
+                .unwrap_or_else(|| "—".into())
+        ),
+        format!(
+            "Transport  {} · {:?}",
+            if state.proxy_active {
+                "Range proxy"
+            } else {
+                "MPV"
+            },
+            state.recovery
+        ),
+        String::new(),
+        ":stats  return to Watch".into(),
+    ]
+}
+
+fn render_stats(f: &mut Frame, app: &App, area: Rect) {
+    let inner = section(f, app, area, "Playback statistics", true);
+    let lines = if app.player.status_matches_video() {
+        stats_lines(&app.player.status)
+    } else {
+        vec![
+            "Waiting for matching media telemetry…".into(),
+            ":stats  return to Watch".into(),
+        ]
+    };
+    f.render_widget(
+        Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
+            .style(app.theme.style("text"))
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
 fn render_heading(f: &mut Frame, app: &mut App, area: Rect) {
     if area.is_empty() {
         return;
@@ -977,5 +1065,31 @@ pub fn format_time(time: f64) -> String {
         )
     } else {
         format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+    #[test]
+    fn diagnostics_distinguish_unknown_from_zero_and_separate_drops() {
+        let empty = stats_lines(&Default::default()).join("\n");
+        assert!(empty.contains("Output — · Decoder —"));
+        let state = yute_core::player::ipc::PlaybackStatus {
+            video_width: Some(1920),
+            video_height: Some(1080),
+            video_fps: Some(60.0),
+            hwdec: Some("vaapi-copy".into()),
+            video_output: Some("gpu".into()),
+            dropped_frames: Some(0),
+            decoder_dropped_frames: Some(2),
+            video_bitrate: Some(5_000_000.0),
+            ..Default::default()
+        };
+        let text = stats_lines(&state).join("\n");
+        assert!(text.contains("1920×1080 · 60.00 fps"));
+        assert!(text.contains("vaapi-copy"));
+        assert!(text.contains("Output 0 · Decoder 2"));
+        assert!(text.contains("Video 5.00 Mb/s"));
     }
 }

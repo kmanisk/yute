@@ -77,7 +77,7 @@ async fn delayed_ipc_startup_preserves_queued_load_and_observes_before_loading()
         let (stream, _) = listener.accept().await.unwrap();
         let (reader, mut writer) = stream.into_split();
         let mut lines = BufReader::new(reader).lines();
-        for _ in 0..27 {
+        for _ in 0..30 {
             let request: Value =
                 serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             assert_eq!(request["command"][0], "observe_property");
@@ -89,7 +89,7 @@ async fn delayed_ipc_startup_preserves_queued_load_and_observes_before_loading()
             json!(["loadfile", "selected-video", "replace", -1, {"start":"0"}])
         );
         writer
-            .write_all(b"{\"event\":\"file-loaded\"}\n{\"event\":\"property-change\",\"name\":\"video-bitrate\",\"data\":4200000}\n{\"event\":\"property-change\",\"name\":\"audio-bitrate\",\"data\":192000}\n")
+            .write_all(b"{\"event\":\"file-loaded\"}\n{\"event\":\"property-change\",\"name\":\"video-bitrate\",\"data\":4200000}\n{\"event\":\"property-change\",\"name\":\"audio-bitrate\",\"data\":192000}\n{\"event\":\"property-change\",\"name\":\"decoder-frame-drop-count\",\"data\":2}\n{\"event\":\"property-change\",\"name\":\"frame-drop-count\",\"data\":0}\n{\"event\":\"property-change\",\"name\":\"current-vo\",\"data\":\"gpu\"}\n{\"event\":\"property-change\",\"name\":\"container-fps\",\"data\":60}\n{\"event\":\"property-change\",\"name\":\"video-params\",\"data\":{\"w\":1920,\"h\":1080}}\n")
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -98,9 +98,17 @@ async fn delayed_ipc_startup_preserves_queued_load_and_observes_before_loading()
     let ipc = MpvIpc::start(path, tx, Arc::new(AtomicBool::new(true))).unwrap();
     ipc.send(IpcCommand::LoadFile("selected-video".into()))
         .unwrap();
-    let status = status_matching(&mut rx, |s| s.file_loaded && s.audio_bitrate.is_some()).await;
+    let status = status_matching(&mut rx, |s| s.file_loaded && s.video_width.is_some()).await;
     assert_eq!(status.video_bitrate, Some(4200000.0));
     assert_eq!(status.audio_bitrate, Some(192000.0));
+    assert_eq!(status.decoder_dropped_frames, Some(2));
+    assert_eq!(status.dropped_frames, Some(0));
+    assert_eq!(status.video_output.as_deref(), Some("gpu"));
+    assert_eq!(status.video_fps, Some(60.0));
+    assert_eq!(
+        (status.video_width, status.video_height),
+        (Some(1920), Some(1080))
+    );
     server.await.unwrap();
 }
 
@@ -444,7 +452,7 @@ async fn quality_reload_keeps_position_and_pause_and_sets_file_quality() {
         let (stream, _) = listener.accept().await.unwrap();
         let (reader, mut writer) = stream.into_split();
         let mut lines = BufReader::new(reader).lines();
-        for _ in 0..27 {
+        for _ in 0..30 {
             lines.next_line().await.unwrap().unwrap();
         }
         let request: Value =

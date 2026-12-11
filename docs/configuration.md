@@ -40,7 +40,7 @@ enhanced_bitrate = true # default for direct MPV
 prefer_original_audio = true
 audio_only = false # opt-in, next ordinary direct playback
 remember_channel_speed = true
-stream_cache_seconds = 60 # 90/120 are available for more read-ahead
+stream_cache_seconds = 20 # 64 MiB forward / 16 MiB backward; larger choices remain available
 ```
 
 Supported saved limits are 480p, 720p, 1080p, 1440p, 2160p and best. Automatic
@@ -105,10 +105,12 @@ Completed media clears its position; live media is not recorded. Invalid
 telemetry does not erase valid saved progress. Queue updates are coalesced. Unreadable state is preserved rather
 than overwritten. Queue repeat and shuffle are explicit commands:
 `:queue repeat on|off`, `:queue shuffle`. With autoplay enabled, actual
-MPV end-of-file advances the queue. Manual and automatic next actions keep
-the head item until the player accepts the launch; upcoming and members-only
-items remain available for retry or removal. Asynchronous stream failures
-after launch acceptance can still consume the item.
+MPV end-of-file advances the queue. Manual and automatic next actions reserve
+the head until MPV confirms that the matching file loaded. A failed load keeps
+the entry available for `:next` retry or removal. Upcoming and members-only
+items remain available. If the queue is edited during a pending load, the
+reservation is abandoned rather than deleting a potentially different entry.
+Failures after file-loaded can still consume an item.
 
 `:subtitles list` shows MPV's loaded subtitle tracks, including language,
 title and selected status; `:subtitles <track-id>`, `:subtitles next` and
@@ -270,3 +272,28 @@ Explicitly selecting a protocol assumes the user knows it is supported. Under
 tmux or zellij, Yute conservatively uses halfblocks; passthrough negotiation is
 not implemented. `off` disables images. `yute doctor` reports capabilities and
 configuration without exposing account secrets.
+
+### Optional Intel-only playback (Linux Wayland)
+
+The development `auto` selector checks active internal-panel ownership once per MPV launch. NVIDIA-owned eDP chooses the measured Intel copy path; Intel-owned eDP chooses `vaapi,vaapi-copy`. When ownership, Intel render-node identity, Wayland or driver manifests are unavailable/ambiguous, it retains MPV's normal automatic selection. `auto-safe` remains the existing default pending qualification; explicit `nvdec` is available. Hybrid zero-copy is not yet live-qualified. Intel mode loads only the existing `youtube-chat.lua` when `[chat].mode = "script"` and the file exists, with autoload disabled; SponsorBlock remains native Rust. Restart Yute to change decoder/renderer modes.
+
+
+Set `hwdec = "intel-vaapi"` and `use_user_mpv_config = false` under `[playback]`, or use `:set hwdec intel-vaapi` and restart Yute. The launcher discovers an Intel DRM render node and Mesa manifests, pins only the MPV child environment, and uses `vaapi-copy` with OpenGL Wayland rendering. This avoids zero-copy display interop failures on NVIDIA-driven hybrid systems. At `stream_cache_seconds = 10`, the cache limits are 48 MiB forward and 8 MiB backward. This mode does not load arbitrary desktop MPV config or scripts; Yute's generated keyboard map is passed explicitly. To revert, set `hwdec = "auto-safe"` and restart Yute. The existing stream selector and resolver fallback are retained.
+
+### Native playback statistics and thumbnail retention
+
+`:stats` toggles playback diagnostics in Watch. Missing media telemetry is shown as unavailable rather than zero; output and decoder drops are separate counters. The panel uses the existing MPV IPC session.
+
+The decoded source cache retains up to 24 MiB of image data. Static encoded covers and animated covers have estimated retained-byte budgets of 16 MiB and 8 MiB respectively, in addition to existing entry limits. Animated downloads are capped at 12 MiB, dimensions at 2048×2048 and decoding/encoding is incremental, up to 24 frames. The disk-cache setting is independent; retained-image accounting is not a process RSS or transient decoder allocation limit.
+
+### Custom shortcuts, chapters, and local transcripts
+
+Optional aliases under `[keys.shortcuts]` accept unused lowercase Alt-letter chords, e.g. `alt-t = "settings"`. Supported actions are home, settings, queue, watch, subscriptions, search, help, refresh and watch-only stats. Reserved or invalid chords are ignored; these are additional aliases, not arbitrary rebinding of modal keys.
+
+Use `:chapter list` or `:chapter find <text>` for matching YouTube chapter metadata, then `:chapter <number>` to seek. `:transcript <text>` searches the current local video's same-name UTF-8 SRT/VTT file (512 KiB maximum), returning up to ten timestamped matches. Remote YouTube caption retrieval is not implemented.
+
+### Local collections
+
+Use `:lp add <name>`, `:lp show <name>`, `:lp queue <name>` and `:lp remove <name> <number>` for playlists. `:bm add <name>` saves the current non-live playback timestamp; `:bm open <name>` returns to it, including across launches. `:group add <name>`, `:group show <name>` and `:group open <name> <number>` organize explicitly selected YouTube channels. Each supports listing and removal. Names use letters, digits, hyphens and underscores. Show commands display at most ten items. Files are account-local, atomically written, bounded to 4 MiB; collections are disabled in private mode. Concurrent writers are not coordinated, so avoid editing the same account collections in multiple Yute instances. These are not cloud playlists or synchronized subscription feeds.
+
+Subtitle selection now waits briefly for matching media metadata when requested during loading. It is canceled on a new playback request or stop; no additional idle timer is introduced.

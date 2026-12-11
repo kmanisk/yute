@@ -35,15 +35,15 @@ impl MpvProfile {
             hwdec={hwdec_str}\n\
             vo=gpu-next\n\
             cache=yes\n\
-            demuxer-max-bytes=256MiB\n\
-            demuxer-max-back-bytes=128MiB\n\
-            demuxer-readahead-secs=45\n\
+            demuxer-max-bytes=64MiB\n\
+            demuxer-max-back-bytes=16MiB\n\
+            demuxer-readahead-secs=20\n\
             demuxer-seekable-cache=yes\n\
             cache-pause=yes\n\
             cache-pause-wait=0.5\n\
             hr-seek=no\n\
             save-position-on-quit=yes\n\
-            stream-buffer-size=4MiB\n\
+            stream-buffer-size=1MiB\n\
             network-timeout=12\n\
             stream-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_streamed=1,reconnect_delay_max=2,reconnect_max_retries=6,reconnect_delay_total_max=12\n\
             ytdl-raw-options-append=no-playlist=\n\
@@ -107,8 +107,8 @@ impl MpvProfile {
             c cycle sub-visibility\n\
             v cycle sub\n\
             V cycle sub down\n\
-            h script-binding youtube-chat/chat-hidden\n\
-            H script-binding youtube-chat/load-chat\n\
+            h script-binding youtube_chat/chat-hidden\n\
+            H script-binding youtube_chat/load-chat\n\
             m cycle mute\n";
         let _ = fs::write(input_conf_path, input_conf);
 

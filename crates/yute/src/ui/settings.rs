@@ -9,7 +9,7 @@ use ratatui::Frame;
 pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Video quality", "Maximum quality for new videos. Use :quality 720p to change an active stream."),
     ("Grid columns", "Automatic sizing adapts to the content pane. Resizing preserves selection."),
-    ("Hardware decoding", "auto-safe lets MPV select an available hardware decoder."),
+    ("Hardware decoding", "auto selects Intel by internal-panel ownership on supported Wayland setups; auto-safe retains MPV selection. Restart Yute to apply."),
     ("Stream cache", "Readahead and a bounded memory budget. Applies to the active MPV session; rebuffering resumes after 1 second."),
     ("MPV seekbar", "Full draggable MPV seekbar. Off keeps slim controls and avoids DASH seek storms."),
     ("User MPV profile", "Use your existing MPV configuration. Startup buffering follows your profile in this mode."),
@@ -267,7 +267,11 @@ pub fn render_settings(f: &mut Frame, app: &App, area: Rect) {
         } else {
             Rect::new(body.x, body.y, group_w, body.height)
         };
-        let inner = Pane::new("Settings", app.settings_group_focus).render(f, a, &app.theme);
+        let inner = Pane::new(
+            "2 Groups",
+            app.focus != crate::app::Focus::Sidebar && app.settings_group_focus,
+        )
+        .render(f, a, &app.theme);
         let g = group(selected);
         let offset = g.saturating_add(1).saturating_sub(inner.height as usize);
         for (row, (i, label)) in GROUPS
@@ -278,11 +282,16 @@ pub fn render_settings(f: &mut Frame, app: &App, area: Rect) {
             .enumerate()
         {
             f.render_widget(
-                Paragraph::new(truncate_str(label, inner.width as usize)).style(if i == g {
-                    app.theme.style("selection")
-                } else {
-                    app.theme.style("text_dim")
-                }),
+                Paragraph::new(truncate_str(label, inner.width as usize)).style(
+                    if i == g && app.settings_group_focus && app.focus != crate::app::Focus::Sidebar
+                    {
+                        app.theme.style("selection")
+                    } else if i == g {
+                        app.theme.style("accent")
+                    } else {
+                        app.theme.style("text_dim")
+                    },
+                ),
                 Rect::new(inner.x, inner.y + row as u16, inner.width, 1),
             );
         }
@@ -293,21 +302,22 @@ pub fn render_settings(f: &mut Frame, app: &App, area: Rect) {
         let title = if app.settings_filtering {
             format!("Find: {}", app.settings_query)
         } else if app.settings_query.is_empty() {
-            format!("Preferences · {}", GROUPS[group(selected)])
+            format!("3 Preferences · {}", GROUPS[group(selected)])
         } else {
             format!("Matches: {}", app.settings_query)
         };
-        let inner = Pane::new(&title, !app.settings_group_focus).render(f, right, &app.theme);
+        let inner = Pane::new(
+            &title,
+            app.focus != crate::app::Focus::Sidebar && !app.settings_group_focus,
+        )
+        .render(f, right, &app.theme);
         let indices = indices(app);
         let at = indices.iter().position(|i| *i == selected).unwrap_or(0);
         let rows = inner.height as usize;
-        let offset = match app.settings_anchor {
-            1 => at.saturating_sub(rows / 2),
-            2 => at,
-            3 => at.saturating_add(1).saturating_sub(rows),
-            _ => at.saturating_add(1).saturating_sub(rows),
-        }
-        .min(indices.len().saturating_sub(rows));
+        let offset = at
+            .saturating_add(1)
+            .saturating_sub(rows)
+            .min(indices.len().saturating_sub(rows));
         if indices.is_empty() {
             f.render_widget(
                 Paragraph::new("No matching settings").style(app.theme.style("text_dim")),
@@ -321,18 +331,22 @@ pub fn render_settings(f: &mut Frame, app: &App, area: Rect) {
             let pad = (inner.width as usize).saturating_sub(label.width() + val.width());
             let line = format!("{label}{}{val}", " ".repeat(pad));
             f.render_widget(
-                Paragraph::new(line).style(if i == selected {
-                    app.theme.style("selection")
-                } else {
-                    app.theme.style("text")
-                }),
+                Paragraph::new(line).style(
+                    if i == selected
+                        && !app.settings_group_focus
+                        && app.focus != crate::app::Focus::Sidebar
+                    {
+                        app.theme.style("selection")
+                    } else {
+                        app.theme.style("text")
+                    },
+                ),
                 Rect::new(inner.x, inner.y + row as u16, inner.width, 1),
             );
         }
     }
     let help = Rect::new(area.x, area.bottom() - help_h, area.width, help_h);
-    let inner =
-        Pane::new("Help · / filter · Tab groups · zz/zt/zb", false).render(f, help, &app.theme);
+    let inner = Pane::new("Help", false).render(f, help, &app.theme);
     f.render_widget(
         Paragraph::new(SETTINGS_ITEMS[selected].1)
             .style(app.theme.style("text_dim"))
@@ -369,7 +383,15 @@ pub fn cycle_setting(app: &mut App, forward: bool) {
         }
         2 => {
             app.config.playback.hwdec = step(
-                &["auto-safe", "vaapi", "nvdec-copy", "no"],
+                &[
+                    "auto-safe",
+                    "auto",
+                    "intel-vaapi",
+                    "vaapi",
+                    "nvdec",
+                    "nvdec-copy",
+                    "no",
+                ],
                 &app.config.playback.hwdec.as_str(),
                 forward,
             )
@@ -659,10 +681,18 @@ pub fn open_editor(app: &mut App) -> bool {
                 .collect(),
         ),
         2 => Some(
-            ["auto-safe", "vaapi", "nvdec-copy", "no"]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
+            [
+                "auto-safe",
+                "auto",
+                "intel-vaapi",
+                "vaapi",
+                "nvdec",
+                "nvdec-copy",
+                "no",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
         ),
         3 => Some(CACHE_SECONDS.iter().map(|n| n.to_string()).collect()),
         7 => Some(

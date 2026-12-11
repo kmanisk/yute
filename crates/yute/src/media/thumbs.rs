@@ -1,7 +1,6 @@
 use super::encoded::EncodedCover;
 use ratatui::layout::Size;
 use ratatui_image::picker::Picker;
-use ratatui_image::protocol::StatefulProtocol;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Cursor};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -27,6 +26,23 @@ struct AnimatedCover {
     next_at: Instant,
 }
 
+impl AnimatedCover {
+    fn retained_bytes(&self) -> usize {
+        self.frames
+            .iter()
+            .map(EncodedCover::retained_bytes)
+            .sum::<usize>()
+            + self.delays.capacity() * std::mem::size_of::<Duration>()
+    }
+}
+
+fn bounded_insert(set: &mut HashSet<CoverKey>, key: CoverKey) {
+    if set.len() >= 512 {
+        set.clear();
+    }
+    set.insert(key);
+}
+
 type AnimatedResult = (CoverKey, Option<(Vec<EncodedCover>, Vec<Duration>)>);
 
 pub struct ThumbnailManager {
@@ -35,9 +51,8 @@ pub struct ThumbnailManager {
     generation: u64,
     picker: Picker,
     loader: ThumbnailLoader,
-    ram_lru: HashMap<String, StatefulProtocol>,
-    lru_order: VecDeque<String>,
-    max_ram_entries: usize,
+    cover_bytes: usize,
+    animated_bytes: usize,
     covers: HashMap<CoverKey, EncodedCover>,
     cover_order: VecDeque<CoverKey>,
     cover_pending: HashSet<CoverKey>,
@@ -84,9 +99,8 @@ impl ThumbnailManager {
             generation: 0,
             picker,
             loader,
-            ram_lru: HashMap::new(),
-            lru_order: VecDeque::new(),
-            max_ram_entries: 200,
+            cover_bytes: 0,
+            animated_bytes: 0,
         }
     }
 
@@ -128,6 +142,8 @@ impl ThumbnailManager {
             }
         }
         self.loader.retain_wanted(&self.wanted);
+        self.trace_requests
+            .retain(|key, _| self.wanted.contains(&key.url));
     }
     fn encoded_path(&self, key: &CoverKey) -> std::path::PathBuf {
         let font = self.picker.font_size();
@@ -170,18 +186,12 @@ impl ThumbnailManager {
             self.cover_pending.remove(&key);
             has_loaded = true;
             if let Some(protocol) = protocol {
-                if self.covers.len() >= 80 {
-                    if let Some(oldest) = self.cover_order.pop_front() {
-                        self.covers.remove(&oldest);
-                    }
-                }
-                self.cover_order.push_back(key.clone());
-                self.covers.insert(key, protocol);
+                self.retain_cover(key, protocol);
             } else {
                 if disk {
-                    self.disk_checked.insert(key);
+                    bounded_insert(&mut self.disk_checked, key);
                 } else {
-                    self.cover_failed.insert(key);
+                    bounded_insert(&mut self.cover_failed, key);
                 }
             }
         }
@@ -196,15 +206,7 @@ impl ThumbnailManager {
                     .first()
                     .copied()
                     .unwrap_or(Duration::from_millis(120));
-                while self.animated.len() >= 8 {
-                    let Some(oldest) = self.animated_order.pop_front() else {
-                        break;
-                    };
-                    self.animated.remove(&oldest);
-                }
-                self.animated_order.retain(|existing| existing != &key);
-                self.animated_order.push_back(key.clone());
-                self.animated.insert(
+                self.retain_animation(
                     key,
                     AnimatedCover {
                         frames,
@@ -219,10 +221,6 @@ impl ThumbnailManager {
                 }
                 self.animated_failed.insert(key);
             }
-        }
-        for (url, img) in loaded_images {
-            let proto = self.picker.new_resize_protocol((*img).clone());
-            self.insert_lru(url, proto);
         }
         has_loaded
     }
@@ -299,6 +297,7 @@ impl ThumbnailManager {
             return None;
         }
         if !self.disk_checked.contains(&key)
+            && !self.cover_failed.contains(&key)
             && !self.covers.contains_key(&key)
             && !self.cover_pending.contains(&key)
         {
@@ -326,7 +325,7 @@ impl ThumbnailManager {
         }
         if self.covers.contains_key(&key) {
             if let Some((start, warm)) = self.trace_requests.remove(&key) {
-                self.trace_completed.insert(key.clone());
+                bounded_insert(&mut self.trace_completed, key.clone());
                 yute_core::trace::duration(
                     if warm {
                         "thumbnail_warm_visible"
@@ -438,7 +437,20 @@ impl ThumbnailManager {
                 .send()
                 .await
             {
-                Ok(response) if response.status().is_success() => response.bytes().await.ok(),
+                Ok(mut response) if response.status().is_success() => {
+                    let mut bytes = Vec::new();
+                    loop {
+                        match response.chunk().await {
+                            Ok(Some(chunk))
+                                if bytes.len().saturating_add(chunk.len()) <= 12 * 1024 * 1024 =>
+                            {
+                                bytes.extend_from_slice(&chunk)
+                            }
+                            Ok(None) => break Some(bytes),
+                            _ => break None,
+                        }
+                    }
+                }
                 _ => None,
             };
             let result = if let Some(bytes) = bytes.filter(|bytes| bytes.len() <= 12 * 1024 * 1024)
@@ -474,46 +486,56 @@ impl ThumbnailManager {
         })
     }
 
-    pub fn is_portrait(&self, url: &str) -> bool {
-        let Some(protocol) = self.ram_lru.get(url) else {
-            return false;
-        };
-        let size = protocol.size_for(
-            ratatui_image::Resize::Fit(None),
-            ratatui::layout::Size::new(1000, 1000),
-        );
-        let font = self.picker.font_size();
-        u32::from(size.height) * u32::from(font.height)
-            > u32::from(size.width) * u32::from(font.width)
-    }
+    const COVER_LIMIT: usize = 16 * 1024 * 1024;
+    const ANIMATION_LIMIT: usize = 8 * 1024 * 1024;
 
-    pub fn get_protocol(&mut self, url: &str) -> Option<&mut StatefulProtocol> {
-        self.wanted.insert(url.into());
-        if self.ram_lru.contains_key(url) {
-            if let Some(pos) = self.lru_order.iter().position(|u| u == url) {
-                self.lru_order.remove(pos);
-            }
-            self.lru_order.push_back(url.to_string());
-            return self.ram_lru.get_mut(url);
+    fn retain_cover(&mut self, key: CoverKey, cover: EncodedCover) {
+        let bytes = cover.retained_bytes();
+        if bytes > Self::COVER_LIMIT {
+            bounded_insert(&mut self.cover_failed, key);
+            return;
         }
-
-        if let Some(img) = self.loader.get_image(url) {
-            let proto = self.picker.new_resize_protocol(img.clone());
-            self.insert_lru(url.to_string(), proto);
-            return self.ram_lru.get_mut(url);
+        if let Some(old) = self.covers.remove(&key) {
+            self.cover_bytes -= old.retained_bytes();
         }
-
-        None
-    }
-
-    fn insert_lru(&mut self, url: String, proto: StatefulProtocol) {
-        if self.ram_lru.len() >= self.max_ram_entries {
-            if let Some(oldest) = self.lru_order.pop_front() {
-                self.ram_lru.remove(&oldest);
+        self.cover_order.retain(|old| old != &key);
+        while self.covers.len() >= 80 || self.cover_bytes.saturating_add(bytes) > Self::COVER_LIMIT
+        {
+            let Some(old) = self.cover_order.pop_front() else {
+                break;
+            };
+            if let Some(cover) = self.covers.remove(&old) {
+                self.cover_bytes -= cover.retained_bytes();
             }
         }
-        self.lru_order.push_back(url.clone());
-        self.ram_lru.insert(url, proto);
+        self.cover_bytes += bytes;
+        self.cover_order.push_back(key.clone());
+        self.covers.insert(key, cover);
+    }
+
+    fn retain_animation(&mut self, key: CoverKey, animation: AnimatedCover) {
+        let bytes = animation.retained_bytes();
+        if bytes > Self::ANIMATION_LIMIT {
+            bounded_insert(&mut self.animated_failed, key);
+            return;
+        }
+        if let Some(old) = self.animated.remove(&key) {
+            self.animated_bytes -= old.retained_bytes();
+        }
+        self.animated_order.retain(|old| old != &key);
+        while self.animated.len() >= 8
+            || self.animated_bytes.saturating_add(bytes) > Self::ANIMATION_LIMIT
+        {
+            let Some(old) = self.animated_order.pop_front() else {
+                break;
+            };
+            if let Some(animation) = self.animated.remove(&old) {
+                self.animated_bytes -= animation.retained_bytes();
+            }
+        }
+        self.animated_bytes += bytes;
+        self.animated_order.push_back(key.clone());
+        self.animated.insert(key, animation);
     }
 
     pub fn cache(&self) -> &DiskCache {
@@ -554,8 +576,8 @@ impl ThumbnailManager {
         self.trace_requests.clear();
         self.trace_completed.clear();
         self.picker = picker;
-        self.ram_lru.clear();
-        self.lru_order.clear();
+        self.cover_bytes = 0;
+        self.animated_bytes = 0;
     }
 }
 
@@ -564,31 +586,26 @@ fn decode_animation(
     picker: Picker,
     size: Size,
 ) -> Option<(Vec<EncodedCover>, Vec<Duration>)> {
-    use image::AnimationDecoder;
+    use image::{AnimationDecoder, ImageDecoder};
     let format = image::guess_format(bytes).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 * 1024 * 1024);
     let frames = match format {
         image::ImageFormat::Gif => {
-            let decoder =
+            let mut decoder =
                 image::codecs::gif::GifDecoder::new(BufReader::new(Cursor::new(bytes))).ok()?;
-            decoder
-                .into_frames()
-                .take(24)
-                .collect::<image::ImageResult<Vec<_>>>()
-                .ok()?
+            decoder.set_limits(limits).ok()?;
+            decoder.into_frames()
         }
         image::ImageFormat::WebP => {
-            let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
-            decoder
-                .into_frames()
-                .take(24)
-                .collect::<image::ImageResult<Vec<_>>>()
-                .ok()?
+            let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+            decoder.set_limits(limits).ok()?;
+            decoder.into_frames()
         }
         _ => return None,
     };
-    if frames.is_empty() {
-        return None;
-    }
     let font = picker.font_size();
     let pixel_w = u32::from(size.width) * u32::from(font.width.max(1));
     let pixel_h = u32::from(size.height) * u32::from(font.height.max(1));
@@ -596,9 +613,11 @@ fn decode_animation(
     if pixel_w.saturating_mul(pixel_h) > 1_500_000 {
         return None;
     }
-    let mut encoded = Vec::with_capacity(frames.len());
-    let mut delays = Vec::with_capacity(frames.len());
-    for frame in frames {
+    let mut encoded = Vec::new();
+    let mut delays = Vec::new();
+    let mut retained = 0usize;
+    for frame in frames.take(24) {
+        let frame = frame.ok()?;
         let (num, den) = frame.delay().numer_denom_ms();
         let ms = if den == 0 {
             120
@@ -610,10 +629,15 @@ fn decode_animation(
         let protocol = picker
             .new_protocol(image, size, ratatui_image::Resize::Fit(None))
             .ok()?;
-        encoded.push(EncodedCover::new(&protocol, size));
+        let cover = EncodedCover::new(&protocol, size);
+        retained = retained.saturating_add(cover.retained_bytes());
+        if retained > ThumbnailManager::ANIMATION_LIMIT {
+            break;
+        }
+        encoded.push(cover);
         delays.push(Duration::from_millis(ms));
     }
-    Some((encoded, delays))
+    (!encoded.is_empty()).then_some((encoded, delays))
 }
 
 pub use yute_core::media::thumbs::cache_key_for_url;
@@ -657,6 +681,53 @@ fn cover_image(image: &image::DynamicImage, width: u32, height: u32) -> image::D
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_cover_and_animation_budgets_evict_and_replace() {
+        let path = std::env::temp_dir().join(format!(
+            "yute-rc2-budget-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let mut manager =
+            ThumbnailManager::new(Picker::halfblocks(), DiskCache::new_in(path.clone(), 16));
+        let key = |n: usize| CoverKey {
+            url: n.to_string(),
+            size: Size::new(1, 1),
+            generation: 0,
+            dimmed: false,
+            rounded: false,
+        };
+        let cover = || EncodedCover::fixture_payload(9 * 1024 * 1024);
+        manager.retain_cover(key(1), cover());
+        manager.retain_cover(key(2), cover());
+        assert_eq!(manager.covers.len(), 1);
+        assert!(!manager.covers.contains_key(&key(1)));
+        assert!(manager.covers.contains_key(&key(2)));
+        let used = manager.cover_bytes;
+        manager.retain_cover(key(2), cover());
+        assert_eq!(manager.cover_bytes, used);
+        assert_eq!(manager.cover_order.len(), 1);
+        manager.retain_cover(key(3), EncodedCover::fixture_payload(17 * 1024 * 1024));
+        assert!(!manager.covers.contains_key(&key(3)));
+        let animation = || AnimatedCover {
+            frames: vec![EncodedCover::fixture_payload(5 * 1024 * 1024)],
+            delays: vec![Duration::from_millis(100)],
+            index: 0,
+            next_at: Instant::now(),
+        };
+        manager.retain_animation(key(4), animation());
+        manager.retain_animation(key(5), animation());
+        assert!(!manager.animated.contains_key(&key(4)));
+        assert!(manager.animated.contains_key(&key(5)));
+        assert!(manager.animated_bytes <= ThumbnailManager::ANIMATION_LIMIT);
+        assert!(manager.cover_bytes <= ThumbnailManager::COVER_LIMIT);
+        drop(manager);
+        std::fs::remove_dir_all(path).unwrap();
+    }
     #[test]
     fn kitty_avatar_mask_keeps_center_and_clears_corners() {
         let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(

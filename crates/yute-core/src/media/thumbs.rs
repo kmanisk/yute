@@ -69,6 +69,7 @@ pub struct ThumbnailLoader {
     ram: HashMap<SourceKey, Arc<DynamicImage>>,
     order: VecDeque<SourceKey>,
     max_entries: usize,
+    ram_bytes: usize,
     sequence: u64,
     tx: tokio::sync::mpsc::Sender<Job>,
     rx: Receiver<Response>,
@@ -135,6 +136,7 @@ impl ThumbnailLoader {
             ram: HashMap::new(),
             order: VecDeque::new(),
             max_entries: 64,
+            ram_bytes: 0,
             sequence: 0,
             tx,
             rx,
@@ -167,22 +169,48 @@ impl ThumbnailLoader {
             self.in_flight.remove(&response.key);
             if let Some(image) = response.image {
                 self.failed.remove(&response.key);
-                self.order.retain(|key| key != &response.key);
-                self.order.push_back(response.key.clone());
-                self.ram.insert(response.key.clone(), image.clone());
-                while self.ram.len() > self.max_entries {
-                    if let Some(old) = self.order.pop_front() {
-                        self.ram.remove(&old);
-                    }
-                }
+                self.retain_image(response.key.clone(), image.clone());
                 loaded.push((response.key.url, image));
                 self.cache.prune_background();
             } else {
+                if self.failed.len() >= 256 {
+                    self.failed
+                        .retain(|_, at| at.elapsed() < Duration::from_secs(10));
+                }
+                if self.failed.len() >= 256 {
+                    self.failed.clear();
+                }
                 self.failed.insert(response.key, Instant::now());
             }
         }
         loaded
     }
+    const RAM_LIMIT: usize = 24 * 1024 * 1024;
+
+    fn retain_image(&mut self, key: SourceKey, image: Arc<DynamicImage>) {
+        let bytes = image.as_bytes().len();
+        if bytes > Self::RAM_LIMIT {
+            return;
+        }
+        if let Some(old) = self.ram.remove(&key) {
+            self.ram_bytes -= old.as_bytes().len();
+        }
+        self.order.retain(|old| old != &key);
+        while self.ram.len() >= self.max_entries
+            || self.ram_bytes.saturating_add(bytes) > Self::RAM_LIMIT
+        {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(image) = self.ram.remove(&old) {
+                self.ram_bytes -= image.as_bytes().len();
+            }
+        }
+        self.ram_bytes += bytes;
+        self.order.push_back(key.clone());
+        self.ram.insert(key, image);
+    }
+
     fn key(url: &str, width: u32, height: u32) -> SourceKey {
         SourceKey {
             url: url.into(),
@@ -552,6 +580,37 @@ pub fn cache_key_for_url(url: &str) -> String {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[test]
+    fn decoded_cache_obeys_byte_limit_before_entry_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut loader = ThumbnailLoader::new(DiskCache::new_in(tmp.path().into(), 16));
+        for n in 0..32 {
+            loader.retain_image(
+                ThumbnailLoader::key(&n.to_string(), 480, 480),
+                Arc::new(DynamicImage::new_rgba8(480, 480)),
+            );
+        }
+        assert!(loader.ram_bytes <= ThumbnailLoader::RAM_LIMIT);
+        assert!(loader.ram.len() < 32);
+        assert!(!loader
+            .ram
+            .contains_key(&ThumbnailLoader::key("0", 480, 480)));
+        let key = ThumbnailLoader::key("31", 480, 480);
+        assert!(loader.ram.contains_key(&key));
+        let before = loader.ram_bytes;
+        loader.retain_image(key, Arc::new(DynamicImage::new_rgba8(480, 480)));
+        assert_eq!(before, loader.ram_bytes);
+        assert_eq!(loader.ram.len(), loader.order.len());
+        assert_eq!(
+            loader.ram_bytes,
+            loader
+                .ram
+                .values()
+                .map(|img| img.as_bytes().len())
+                .sum::<usize>()
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn thumbnail_requests_do_not_block_the_async_runtime() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

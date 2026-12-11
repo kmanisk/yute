@@ -98,6 +98,10 @@ pub struct PlaybackStatus {
     pub chapter: i64,
     pub chapter_count: Option<u64>,
     pub dropped_frames: Option<u64>,
+    pub decoder_dropped_frames: Option<u64>,
+    pub video_output: Option<String>,
+    pub video_fps: Option<f64>,
+    pub video_width: Option<u32>,
     pub hwdec: Option<String>,
     pub fullscreen: bool,
     pub is_alive: bool,
@@ -297,6 +301,9 @@ impl MpvIpc {
                 (25, "chapters"),
                 (26, "eof-reached"),
                 (27, "track-list"),
+                (28, "decoder-frame-drop-count"),
+                (29, "current-vo"),
+                (30, "container-fps"),
             ];
 
             for (id, prop) in observe_props {
@@ -404,7 +411,7 @@ impl MpvIpc {
                                 status.stall_error = false;
                                 recovery=super::network::Recovery::default();
                                 status.paused=pause_after_load;
-                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
+                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.decoder_dropped_frames=None;status.video_output=None;status.video_fps=None;status.video_width=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
                                 current_media = Some((url.clone(), None));
                                 requested_seek_target=None;
                                 log_ipc_event("Command: loadfile replace (source redacted)");
@@ -420,7 +427,7 @@ impl MpvIpc {
                                 status.stall_error = false;
                                 recovery=super::network::Recovery::default();
                                 status.paused=pause_after_load;
-                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
+                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.decoder_dropped_frames=None;status.video_output=None;status.video_fps=None;status.video_width=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
                                 current_media = Some((url.clone(), None));
                                 requested_seek_target=Some(start.max(0.0));
                                 log_ipc_event("Command: loadfile replace at requested position (source redacted)");
@@ -435,7 +442,7 @@ impl MpvIpc {
                                 status.time_pos = start;
                                 recovery=super::network::Recovery::default();
                                 status.paused=pause_after_load;
-                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
+                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.decoder_dropped_frames=None;status.video_output=None;status.video_fps=None;status.video_width=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
                                 current_media = Some((url.clone(), Some(format.clone())));
                                 requested_seek_target=Some(start.max(0.0));
                                 json!({"command":["loadfile",url,"replace",-1,{"start":start.to_string(),"ytdl-format":format,"pause":if paused {"yes"} else {"no"}}],"request_id":1})
@@ -550,6 +557,9 @@ impl MpvIpc {
                                                         "chapter" => status.chapter = data.and_then(Value::as_i64).unwrap_or(-1),
                                                         "chapters" => status.chapter_count = data.and_then(Value::as_u64),
                                                         "frame-drop-count" => status.dropped_frames = data.and_then(Value::as_u64),
+                                                        "decoder-frame-drop-count" => status.decoder_dropped_frames = data.and_then(Value::as_u64),
+                                                        "current-vo" => status.video_output = data.and_then(Value::as_str).map(|s|s.chars().filter(|c|!c.is_control()).take(32).collect()),
+                                                        "container-fps" => status.video_fps = valid_bitrate(data),
                                                         "hwdec-current" => status.hwdec = data.and_then(Value::as_str).map(|s| s.chars().filter(|c| !c.is_control()).take(32).collect()),
                                                         "media-title" => status.title = data.and_then(|d| d.as_str()).unwrap_or("").to_string(),
                                                         "fullscreen" => status.fullscreen = data.and_then(|d| d.as_bool()).unwrap_or(status.fullscreen),
@@ -559,7 +569,10 @@ impl MpvIpc {
                                                         "video-codec"=>status.video_codec=data.and_then(Value::as_str).map(|s|s.chars().filter(|c|!c.is_control()).take(40).collect()),
                                                         "video-bitrate"=>status.video_bitrate=valid_bitrate(data),
                                                         "audio-bitrate"=>status.audio_bitrate=valid_bitrate(data),
-                                                        "video-params"=>status.video_height=data.and_then(|d|d.get("h")).and_then(Value::as_u64).and_then(|n|u32::try_from(n).ok()),
+                                                        "video-params"=>{
+                                                            status.video_height=data.and_then(|d|d.get("h")).and_then(Value::as_u64).and_then(|n|u32::try_from(n).ok());
+                                                            status.video_width=data.and_then(|d|d.get("w")).and_then(Value::as_u64).and_then(|n|u32::try_from(n).ok());
+                                                        },
                                                         "stream-path"=>{
                                                             expires_at=data.and_then(Value::as_str).and_then(stream_expiry);
                                                             status.stream=data.and_then(Value::as_str).map(super::network::StreamSummary::from_url).unwrap_or_default();

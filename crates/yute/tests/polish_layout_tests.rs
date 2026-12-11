@@ -516,8 +516,10 @@ fn compact_grid_and_settings_remain_bounded_at_requested_sizes() {
         assert!(g.card_width <= 44);
     }
     app.settings_index = 3;
-    assert_eq!(app.config.playback.stream_cache_seconds, 60);
-    assert_eq!(app.config.playback.stream_cache_mb(), 256);
+    assert_eq!(app.config.playback.stream_cache_seconds, 20);
+    assert_eq!(app.config.playback.stream_cache_mb(), 64);
+    assert_eq!(app.config.playback.stream_back_cache_mb(), 16);
+    app.config.playback.stream_cache_seconds = 60;
     yute::ui::settings::cycle_setting(&mut app, true);
     assert_eq!(app.config.playback.stream_cache_seconds, 90);
     assert_eq!(app.config.playback.stream_cache_mb(), 384);
