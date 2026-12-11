@@ -5024,7 +5024,7 @@ dependencies = [
 
 [[package]]
 name = "yute"
-version = "0.2.0-rc.4"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -5053,7 +5053,7 @@ dependencies = [
 
 [[package]]
 name = "yute-core"
-version = "0.2.0-rc.4"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -5086,7 +5086,7 @@ dependencies = [
 
 [[package]]
 name = "yute-gui"
-version = "0.2.0-rc.4"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "futures-util",

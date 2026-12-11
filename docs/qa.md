@@ -234,3 +234,7 @@ Final RC3: 324 passed, zero failures, eight opt-in ignored; strict Clippy, locke
 ## 0.2.0-rc.4 local deployment
 
 325 workspace tests passed; zero failures, eight opt-in ignored. Strict Clippy, optimized build, real public TUI caption/group/radio checks, real YouTube interrupted video-only download/resume and saved-account guest/authenticated round-trip passed. Installed binary smoke passed. Adaptive full-cache criterion has unit coverage but live horizon reduction remains unqualified; feature stays opt-in. See local qualification summary for evidence and environmental limitations.
+
+## 0.1.2
+
+Version correction of the tested 0.2.0-rc.4 code, with no functional changes. Adaptive buffering remains experimental and disabled by default; Hybrid/battery, expired-stream injection, live SponsorBlock and chat replay qualification remain deferred.

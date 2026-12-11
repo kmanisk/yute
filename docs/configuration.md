@@ -298,13 +298,13 @@ Use `:lp add <name>`, `:lp show <name>`, `:lp queue <name>` and `:lp remove <nam
 
 Subtitle selection now waits briefly for matching media metadata when requested during loading. It is canceled on a new playback request or stop; no additional idle timer is introduced.
 
-### Download recovery (0.2.0-rc.1)
+### Download recovery
 
 A new download saves one bounded, account-local checkpoint before starting. Use :download status to inspect it, :download pause to stop the owned download process group, and :download resume or :download retry to restart the last incomplete request. The saved format request, quality preference and destination are retained across relaunches. With keep_partial enabled, yt-dlp is explicitly instructed to continue partial files and avoid overwriting completed files. Partial retention does not guarantee successful remote resumption for every format or upstream server. Private mode disables the controls. The persistent queue and locking behavior are described below.
 
 Canonical YouTube initial "loading failed" errors may trigger one fresh resolution attempt; the existing bounded stream expiry/recovery logic remains in place. Repeated failure is reported rather than looping.
 
-### Persistent download queue (0.2.0)
+### Persistent download queue (0.1.2)
 
 A new download joins the pending FIFO when an incomplete transfer or older pending requests exist. The queue retains at most 128 requests per account; the current request is stored separately. Use:
 - :download list — inspect the pending queue.
