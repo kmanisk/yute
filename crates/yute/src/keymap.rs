@@ -276,6 +276,100 @@ pub struct BindingHelp {
 
 // Extra aliases are intentionally limited to unused Alt-letter chords. Existing
 // modal, quit, pane, count and Vim prefix handling cannot be overridden.
+fn named_action(name: &str) -> Option<(Action, &'static str, bool)> {
+    use Action::*;
+    Some(match name {
+        "home" => (NavHome, "Home", false),
+        "settings" => (NavSettings, "Settings", false),
+        "queue" => (NavQueue, "Queue", false),
+        "watch" => (NavWatch, "Now Playing", false),
+        "subscriptions" => (NavSubs, "Subscriptions", false),
+        "search" => (FocusSearch, "Search", false),
+        "help" => (Help, "Keyboard help", false),
+        "refresh" => (Refresh, "Refresh", false),
+        "up" => (Up, "Previous row", false),
+        "down" => (Down, "Next row", false),
+        "left" => (Left, "Previous column", false),
+        "right" => (Right, "Next column", false),
+        "first" => (First, "First item", false),
+        "last" => (Last, "Last item", false),
+        "page-up" => (PageUp, "Page up", false),
+        "page-down" => (PageDown, "Page down", false),
+        "play" => (PlayDefault, "Play selected", false),
+        "download" => (Download, "Download", false),
+        "queue-append" => (QueueAppend, "Append queue", false),
+        "queue-prepend" => (QueuePrepend, "Prepend queue", false),
+        "history" => (NavHistory, "History", false),
+        "playlists" => (NavPlaylists, "Playlists", false),
+        "local" => (NavLocal, "Local videos", false),
+        "liked" => (NavLiked, "Liked", false),
+        "watch-later" => (NavWatchLater, "Watch Later", false),
+        "accounts" => (NavAccounts, "Accounts", false),
+        "view" => (ToggleViewMode, "Grid/list", false),
+        "filter" => (Filter, "Content filter", false),
+        "stats" => (ToggleStats, "Playback statistics", true),
+        "pause" => (PauseResume, "Play/pause", true),
+        "seek-back" => (SeekBack5, "Seek backward", true),
+        "seek-forward" => (SeekForward5, "Seek forward", true),
+        "next" => (NextItem, "Next video", true),
+        "previous" => (PrevItem, "Previous video", true),
+        "volume-up" => (VolumeUp, "Volume up", true),
+        "volume-down" => (VolumeDown, "Volume down", true),
+        "mute" => (ToggleMute, "Mute", true),
+        "speed-up" => (SpeedUp, "Increase speed", true),
+        "speed-down" => (SpeedDown, "Decrease speed", true),
+        "chapter-next" => (NextChapter, "Next chapter", true),
+        "chapter-prev" => (PrevChapter, "Previous chapter", true),
+        "subtitles" => (CycleSubtitles, "Cycle subtitles", true),
+        "fullscreen" => (ToggleFullscreen, "Fullscreen", true),
+        "description" => (ToggleDescription, "Description", true),
+        "chat" => (ToggleChat, "Live chat", true),
+        "autoplay" => (ToggleAutoplay, "Autoplay", true),
+        "stop" => (StopPlayback, "Stop playback", true),
+        _ => return None,
+    })
+}
+
+fn single_overrides(
+    keys: &crate::config::KeyConfig,
+    watch: bool,
+) -> Vec<(char, Action, &'static str)> {
+    let map = if watch { &keys.watch } else { &keys.normal };
+    map.iter()
+        .filter_map(|(key, name)| {
+            let mut chars = key.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some()
+                || !ch.is_ascii_graphic()
+                || ch.is_ascii_digit()
+                || matches!(
+                    ch,
+                    'g' | 'z' | 'q' | 'Q' | 'H' | 'L' | ':' | '?' | '/' | 'y'
+                )
+            {
+                return None;
+            }
+            if [
+                &keys.sidebar,
+                &keys.sidebar_alt,
+                &keys.copy_url,
+                &keys.center,
+                &keys.quit,
+            ]
+            .iter()
+            .any(|b| b.starts_with(ch))
+            {
+                return None;
+            }
+            let (action, description, watch_only) = named_action(name)?;
+            if watch_only && !watch {
+                return None;
+            }
+            Some((ch, action, description))
+        })
+        .collect()
+}
+
 fn extra_bindings(keys: &crate::config::KeyConfig) -> Vec<(char, Action, &'static str, bool)> {
     let mut result = Vec::new();
     for (key, name) in &keys.shortcuts {
@@ -292,17 +386,8 @@ fn extra_bindings(keys: &crate::config::KeyConfig) -> Vec<(char, Action, &'stati
         {
             continue;
         }
-        let (action, description, watch_only) = match name.as_str() {
-            "home" => (Action::NavHome, "Home", false),
-            "settings" => (Action::NavSettings, "Settings", false),
-            "queue" => (Action::NavQueue, "Queue", false),
-            "watch" => (Action::NavWatch, "Now Playing", false),
-            "subscriptions" => (Action::NavSubs, "Subscriptions", false),
-            "search" => (Action::FocusSearch, "Search", false),
-            "help" => (Action::Help, "Keyboard help", false),
-            "refresh" => (Action::Refresh, "Refresh", false),
-            "stats" => (Action::ToggleStats, "Playback statistics", true),
-            _ => continue,
+        let Some((action, description, watch_only)) = named_action(name) else {
+            continue;
         };
         result.push((ch, action, description, watch_only));
     }
@@ -311,6 +396,18 @@ fn extra_bindings(keys: &crate::config::KeyConfig) -> Vec<(char, Action, &'stati
 
 pub fn configured_registry(keys: &crate::config::KeyConfig) -> Vec<BindingHelp> {
     let mut result = binding_registry();
+    for watch in [false, true] {
+        for (ch, action, description) in single_overrides(keys, watch) {
+            let key = ch.to_string();
+            result.retain(|b| b.key != key || b.watch_only != watch);
+            result.push(BindingHelp {
+                key,
+                action,
+                description,
+                watch_only: watch,
+            });
+        }
+    }
     result.extend(
         extra_bindings(keys)
             .into_iter()
@@ -602,6 +699,17 @@ impl KeymapState {
             }
         }
 
+        if !mods.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) {
+            if let KeyCode::Char(ch) = code {
+                if let Some((_, action, _)) = single_overrides(keys, in_watch)
+                    .into_iter()
+                    .find(|(c, _, _)| *c == ch)
+                {
+                    return Some((action, count));
+                }
+            }
+        }
+
         // Control combinations
         if mods == KeyModifiers::CONTROL {
             match code {
@@ -764,5 +872,33 @@ mod configurable_alias_tests {
         assert!(configured_registry(&keys)
             .iter()
             .any(|b| b.key == "Alt-t" && b.action == Action::NavSettings));
+    }
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+    #[test]
+    fn overrides_are_contextual_and_cannot_replace_reserved_prefixes() {
+        let mut cfg = crate::config::KeyConfig::default();
+        cfg.normal.insert("j".into(), "up".into());
+        cfg.watch.insert("j".into(), "pause".into());
+        cfg.normal.insert("q".into(), "down".into());
+        cfg.normal.insert("g".into(), "play".into());
+        let mut state = KeymapState::new();
+        let press = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(
+            state.handle_key_with_config(press('j'), false, &cfg),
+            Some((Action::Up, 1))
+        );
+        assert_eq!(
+            state.handle_key_with_config(press('j'), true, &cfg),
+            Some((Action::PauseResume, 1))
+        );
+        assert_eq!(
+            state.handle_key_with_config(press('q'), false, &cfg),
+            KeymapState::new().handle_key_with_config(press('q'), false, &Default::default())
+        );
+        assert_eq!(state.handle_key_with_config(press('g'), false, &cfg), None);
     }
 }

@@ -181,3 +181,12 @@ fn baked_thumbnail_bars_are_removed_only_with_strong_evidence() {
         360
     );
 }
+
+#[tokio::test]
+async fn partially_saved_playlist_with_nonzero_exit_remains_retryable() {
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.args(["-c", "printf 'YUTE_DONE\\n'; exit 1"]);
+    let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let progress = downloads::run_command(cmd, tx).await.unwrap();
+    assert_eq!((progress.completed, progress.failed), (1, 1));
+}

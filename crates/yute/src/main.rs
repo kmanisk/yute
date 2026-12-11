@@ -2228,14 +2228,7 @@ fn handle_item_menu(app: &mut App, key: crossterm::event::KeyEvent, tx: Sender<A
             }
         }
         ItemAction::Download => start_download(app, card, tx),
-        ItemAction::CancelDownload => {
-            app.download_request = app.download_request.wrapping_add(1);
-            if let Some(task) = app.download_task.take() {
-                task.abort();
-            }
-            app.download_active = false;
-            app.status_text = "Download cancelled".into();
-        }
+        ItemAction::CancelDownload => pause_download(app),
         ItemAction::Save => {}
     }
 }
@@ -2289,30 +2282,234 @@ fn start_download_job(
         app.status_text = "Select a video or playlist to download".into();
         return;
     }
-    if app.download_active {
-        app.status_text = "A download is already running; x in item actions cancels it".into();
+    use yute_core::downloads::{Checkpoint, DownloadPhase, Request};
+    let result = (|| -> anyhow::Result<()> {
+        let mut options = app.config.downloads.clone();
+        let directory = std::path::absolute(yute_core::config::resolve_path(&options.directory))?;
+        options.directory = directory
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Download path is not UTF-8"))?
+            .to_owned();
+        let record = Checkpoint {
+            queue_ticket: None,
+            request: Request {
+                url: yute::actions::url(&card),
+                playlist: matches!(card, Card::Playlist(_)),
+                mode,
+                ffmpeg: app.ffmpeg,
+            },
+            video_id: card.id().to_owned(),
+            exact_height,
+            options,
+            preferred_codec: app.config.playback.preferred_codec.clone(),
+            phase: DownloadPhase::Running,
+        };
+        let namespace = app.account_store.cache_namespace();
+        let path = Checkpoint::path(&namespace)?;
+        let _guard = yute_core::state_lock::acquire(&path)?;
+        let active = Checkpoint::load(&path)?;
+        let queue_path = yute_core::downloads::PendingQueue::path(&namespace)?;
+        let mut queue = yute_core::downloads::PendingQueue::load(&queue_path)?;
+        if queue.reconcile_active(active.as_ref()) {
+            queue.save(&queue_path)?;
+        }
+        if app.download_active
+            || active.is_some_and(|r| r.retryable())
+            || !queue.entries().is_empty()
+            || app.download_task.as_ref().is_some_and(|t| !t.is_finished())
+        {
+            queue.push(record)?;
+            queue.save(&queue_path)?;
+            app.status_text = format!(
+                "Download queued · {} pending · :download next",
+                queue.entries().len()
+            );
+            Ok(())
+        } else {
+            launch_download_checkpoint(app, path, record, tx)
+        }
+    })();
+    if let Err(e) = result {
+        app.status_text = format!("Download: {e}");
+    }
+}
+
+fn update_download_checkpoint(app: &mut App, phase: yute_core::downloads::DownloadPhase) -> bool {
+    let Some((path, mut record)) = app.download_checkpoint.take() else {
+        return true;
+    };
+    record.phase = phase;
+    let saved = record.save(&path).is_ok();
+    app.download_lock = None;
+    saved
+}
+
+fn pause_download(app: &mut App) {
+    app.download_auto = None;
+    if !app.download_active {
+        app.status_text = "No active download".into();
         return;
     }
+    app.download_request = app.download_request.wrapping_add(1);
+    // Retain the handle until cancellation completes, preventing overlapping retries.
+    if let Some(task) = &app.download_task {
+        task.abort();
+    }
+    app.download_active = false;
+    let saved = update_download_checkpoint(app, yute_core::downloads::DownloadPhase::Paused);
+    app.status_text = if saved {
+        "Download paused · :download resume".into()
+    } else {
+        "Download stopped; checkpoint update failed".into()
+    };
+}
+
+fn download_checkpoint_command(
+    app: &mut App,
+    action: &str,
+    tx: Sender<AppEvent>,
+) -> anyhow::Result<()> {
+    use yute_core::downloads::Checkpoint;
+    anyhow::ensure!(
+        !app.private_session,
+        "Downloads are disabled in private browsing"
+    );
+    if action == "pause" {
+        pause_download(app);
+        return Ok(());
+    }
+    if action == "run" {
+        let namespace = app.account_store.cache_namespace();
+        if !app.download_active {
+            let path = Checkpoint::path(&namespace)?;
+            let action = if Checkpoint::load(&path)?.is_some_and(|r| r.retryable()) {
+                "resume"
+            } else {
+                "next"
+            };
+            download_checkpoint_command(app, action, tx)?;
+        } else {
+            anyhow::ensure!(
+                app.download_checkpoint
+                    .as_ref()
+                    .is_some_and(|(p, _)| Checkpoint::path(&namespace).is_ok_and(|v| v == *p)),
+                "Another account has an active download"
+            );
+        }
+        app.download_auto = Some(namespace);
+        return Ok(());
+    }
+    let namespace = app.account_store.cache_namespace();
+    let path = Checkpoint::path(&namespace)?;
+    let _guard = yute_core::state_lock::acquire(&path)?;
+    if matches!(action, "list" | "next") || action.starts_with("remove ") {
+        use yute_core::downloads::PendingQueue;
+        let queue_path = PendingQueue::path(&namespace)?;
+        let mut queue = PendingQueue::load(&queue_path)?;
+        let active = Checkpoint::load(&path)?;
+        if queue.reconcile_active(active.as_ref()) {
+            queue.save(&queue_path)?;
+        }
+        if action == "list" {
+            let rows = queue
+                .entries()
+                .iter()
+                .enumerate()
+                .take(10)
+                .map(|(i, r)| format!("{}  {}  {:?}", i + 1, r.video_id, r.request.mode))
+                .collect::<Vec<_>>();
+            app.command_help = Some(format!("Pending downloads ({} total; first 10)\n\n{}\n\n:download next · :download remove <number>", queue.entries().len(), rows.join("\n")));
+        } else if let Some(n) = action.strip_prefix("remove ") {
+            queue.remove(n.parse()?)?;
+            queue.save(&queue_path)?;
+            app.status_text = "Removed pending download (files preserved)".into();
+        } else {
+            anyhow::ensure!(
+                !app.download_active && app.download_task.as_ref().is_none_or(|t| t.is_finished()),
+                "A download is running or still stopping"
+            );
+            anyhow::ensure!(
+                !active.is_some_and(|r| r.retryable()),
+                "Resume the incomplete download before starting the next"
+            );
+            let record = queue
+                .prepare_head()
+                .ok_or_else(|| anyhow::anyhow!("No pending downloads"))?;
+            queue.save(&queue_path)?;
+            launch_download_checkpoint(app, path.clone(), record, tx)?;
+            queue.remove(1)?;
+            queue.save(&queue_path)?;
+        }
+        return Ok(());
+    }
+    let mut record = Checkpoint::load(&path)?
+        .ok_or_else(|| anyhow::anyhow!("No saved download for this account"))?;
+    if action == "discard" {
+        anyhow::ensure!(
+            !app.download_active && app.download_task.as_ref().is_none_or(|t| t.is_finished()),
+            "Pause the active download first"
+        );
+        let _active = yute_core::state_lock::acquire(&path.with_extension("active"))?;
+        anyhow::ensure!(record.retryable(), "No incomplete download");
+        record.phase = yute_core::downloads::DownloadPhase::Abandoned;
+        record.save(&path)?;
+        app.download_auto = None;
+        app.status_text = "Incomplete request discarded; partial files preserved".into();
+        return Ok(());
+    }
+    if action == "status" {
+        app.status_text = format!(
+            "Last download · {:?} · {:?}",
+            record.phase, record.request.mode
+        );
+        if record.phase == yute_core::downloads::DownloadPhase::Running && !app.download_active {
+            app.status_text = "Interrupted download · :download resume".into();
+        }
+        return Ok(());
+    }
+    anyhow::ensure!(
+        record.retryable(),
+        "Last request already completed or discarded"
+    );
+    launch_download_checkpoint(app, path, record, tx)
+}
+
+fn launch_download_checkpoint(
+    app: &mut App,
+    path: std::path::PathBuf,
+    mut record: yute_core::downloads::Checkpoint,
+    tx: Sender<AppEvent>,
+) -> anyhow::Result<()> {
+    use yute_core::downloads::DownloadPhase;
+    anyhow::ensure!(
+        !app.download_active && app.download_task.as_ref().is_none_or(|t| t.is_finished()),
+        "A download is running or still stopping"
+    );
+    let active_lock = Arc::new(yute_core::state_lock::acquire(
+        &path.with_extension("active"),
+    )?);
+    record.phase = DownloadPhase::Running;
+    record.request.ffmpeg = app.ffmpeg;
+    record.save(&path)?;
+    let mut config = app.config.clone();
+    config.downloads = record.options.clone();
+    config.playback.preferred_codec = record.preferred_codec.clone();
+    let resolver = app.format_resolver.clone();
+    let video_id = record.video_id.clone();
+    let exact_height = record.exact_height;
+    let mut job = record.request.clone();
+    app.download_checkpoint = Some((path, record));
+    app.download_lock = Some(active_lock.clone());
     app.download_active = true;
     app.download_request = app.download_request.wrapping_add(1);
     let request = app.download_request;
     app.status_text = if exact_height.is_some() {
         "Resolving download formats...".into()
-    } else if let yute_core::downloads::Mode::Video(Some(height)) = &mode {
-        format!("Downloading best available quality up to {height}p")
     } else {
         "Starting download...".into()
     };
-    let config = app.config.clone();
-    let resolver = app.format_resolver.clone();
-    let video_id = card.id().to_owned();
-    let mut job = yute_core::downloads::Request {
-        url: yute::actions::url(&card),
-        playlist: matches!(card, Card::Playlist(_)),
-        mode,
-        ffmpeg: app.ffmpeg,
-    };
     let task = tokio::spawn(async move {
+        let _active_lock = active_lock;
         if let Some(height) = exact_height {
             let result = async {
                 let formats = resolver.resolve(&video_id, Default::default()).await?;
@@ -2325,6 +2522,7 @@ fn start_download_job(
             match result {
                 Ok(selector) => job.mode = yute_core::downloads::Mode::Exact(selector),
                 Err(error) => {
+                    drop(_active_lock);
                     let _ = tx
                         .send(AppEvent::DownloadComplete(request, Err(error)))
                         .await;
@@ -2336,10 +2534,11 @@ fn start_download_job(
         let run = yute_core::downloads::run(job, config, updates);
         tokio::pin!(run);
         loop {
-            tokio::select! {Some(p)=rx.recv()=>{let text=format!("Download · {}/{} · {}",p.item.unwrap_or(1),p.total.map(|n|n.to_string()).unwrap_or_else(||"?".into()),p.percent);let _=tx.send(AppEvent::DownloadStatus(request,text)).await;},result=&mut run=>{let _=tx.send(AppEvent::DownloadComplete(request,result)).await;break;}}
+            tokio::select! {Some(p)=rx.recv()=>{let speed=p.speed_bytes_per_sec.map(|n|format!(" · {:.1} MiB/s",n/1048576.0)).unwrap_or_default();let eta=p.eta_seconds.map(|n|format!(" · ETA {}s",n)).unwrap_or_default();let text=format!("Download · {}/{} · {}{speed}{eta}",p.item.unwrap_or(1),p.total.map(|n|n.to_string()).unwrap_or_else(||"?".into()),p.percent);let _=tx.send(AppEvent::DownloadStatus(request,text)).await;},result=&mut run=>{drop(_active_lock);let _=tx.send(AppEvent::DownloadComplete(request,result)).await;break;}}
         }
     });
     app.download_task = Some(task.abort_handle());
+    Ok(())
 }
 
 fn handle_watch_action(app: &mut App, action: Action, count: usize, tx: Sender<AppEvent>) -> bool {
@@ -2982,10 +3181,31 @@ fn switch_chip(app: &mut App, tx: Sender<AppEvent>) {
 }
 
 fn play_selected_card(app: &mut App, tx: Sender<AppEvent>) {
-    let Some(card) = app.selected_card() else {
+    let Some(card) = app.selected_card().cloned() else {
         return;
     };
-    dispatch_open(app, yute::actions::activation(card), tx);
+    if matches!(
+        app.detail_route,
+        Some(yute::app::DetailRoute::LocalCollection {
+            bookmarks: true,
+            ..
+        })
+    ) {
+        if let Card::Video(video) = &card {
+            if let Some(position) = video.resume_time_sec {
+                // Preserve the normal membership/upcoming activation gate.
+                if matches!(
+                    yute::actions::activation(&card),
+                    yute::actions::OpenAction::Play(_)
+                ) && video.membership() != yute::backend::models::MembershipState::MembersOnly
+                {
+                    try_start_playback_at(app, video.clone(), tx, Some(position));
+                    return;
+                }
+            }
+        }
+    }
+    dispatch_open(app, yute::actions::activation(&card), tx);
 }
 
 fn dispatch_open(app: &mut App, action: yute::actions::OpenAction, tx: Sender<AppEvent>) {
@@ -3086,6 +3306,54 @@ fn request_sponsor_segments(app: &mut App, tx: Sender<AppEvent>) {
     );
 }
 
+fn append_radio_batch(app: &mut App) -> usize {
+    let Some(watch) = app
+        .watch_data
+        .as_ref()
+        .filter(|w| Some(w.video.id.as_str()) == app.player.current_video_id())
+    else {
+        return 0;
+    };
+    let mut seen = app
+        .player
+        .queue
+        .items()
+        .iter()
+        .map(|v| v.id.clone())
+        .collect::<std::collections::HashSet<_>>();
+    seen.extend(app.radio_recent.iter().cloned());
+    seen.insert(watch.video.id.clone());
+    let available = 512usize.saturating_sub(app.player.queue.len()).min(20);
+    let videos = watch
+        .up_next
+        .iter()
+        .filter_map(|c| match yute::actions::activation(c) {
+            yute::actions::OpenAction::Play(v)
+                if v.membership() != yute::backend::models::MembershipState::MembersOnly
+                    && seen.insert(v.id.clone()) =>
+            {
+                Some(v)
+            }
+            _ => None,
+        })
+        .take(available)
+        .collect::<Vec<_>>();
+    app.radio_recent.push_back(watch.video.id.clone());
+    for video in &videos {
+        app.radio_recent.push_back(video.id.clone());
+    }
+    while app.radio_recent.len() > 128 {
+        app.radio_recent.pop_front();
+    }
+    let count = videos.len();
+    for video in videos {
+        app.player.queue.push_back(video);
+    }
+    sync_queue_view(app);
+    app.checkpoint_playback(true);
+    count
+}
+
 fn advance_queue_at_eof(app: &mut App, tx: Sender<AppEvent>) -> bool {
     if !app.player.status_matches_video() {
         return false;
@@ -3103,6 +3371,10 @@ fn advance_queue_at_eof(app: &mut App, tx: Sender<AppEvent>) -> bool {
     app.checkpoint_playback(true);
     if !app.config.playback.autoplay {
         return false;
+    }
+    if app.player.queue.items().is_empty() && app.radio_enabled && append_radio_batch(app) == 0 {
+        app.radio_enabled = false;
+        app.status_text = "Radio finished: no fresh related videos".into();
     }
     if app.player.queue.items().is_empty() {
         return false;
@@ -3496,6 +3768,17 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                 menu.ffmpeg = present;
             }
         }
+        AppEvent::TranscriptLoaded(request, namespace, id, result) => {
+            if request == app.transcript_request {
+                app.transcript_task = None;
+                if !app.private_session
+                    && namespace == app.account_store.cache_namespace()
+                    && app.player.current_video_id() == Some(id.as_str())
+                {
+                    show_transcript_result(app, result);
+                }
+            }
+        }
         AppEvent::DownloadStatus(request, text) => {
             if request == app.download_request && app.download_active {
                 app.status_text = text;
@@ -3507,13 +3790,34 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
             }
             app.download_active = false;
             app.download_task = None;
+            let phase = match &result {
+                Ok(p) if p.failed == 0 => yute_core::downloads::DownloadPhase::Complete,
+                _ => yute_core::downloads::DownloadPhase::Failed,
+            };
+            let saved = update_download_checkpoint(app, phase);
             app.status_text = match result {
+                Ok(p) if p.failed == 0 => format!("Download complete · {} saved", p.completed),
                 Ok(p) => format!(
-                    "Download complete · {} saved · {} failed",
+                    "Download incomplete · {} saved · {} failed · :download retry",
                     p.completed, p.failed
                 ),
-                Err(e) => e.to_string(),
+                Err(e) => format!("{e} · :download retry"),
             };
+            if !saved {
+                app.status_text.push_str(" · checkpoint update failed");
+            }
+            if saved
+                && phase == yute_core::downloads::DownloadPhase::Complete
+                && app.download_auto.as_deref()
+                    == Some(app.account_store.cache_namespace().as_str())
+            {
+                if let Err(e) = download_checkpoint_command(app, "next", tx.clone()) {
+                    app.download_auto = None;
+                    app.status_text.push_str(&format!(" · {e}"));
+                }
+            } else {
+                app.download_auto = None;
+            }
         }
 
         AppEvent::TerminalReport(report) => {
@@ -5224,6 +5528,10 @@ fn refresh_current_feed(app: &mut App, tx: Sender<AppEvent>) {
             });
             return;
         }
+        Some(yute::app::DetailRoute::LocalCollection { .. }) => {
+            app.status_text = "Reopen the collection with its browse/feed command".into();
+            return;
+        }
         None => {}
     }
     let screen = app.screen;
@@ -5532,6 +5840,16 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
             }
         }
         Command::Download(args) => {
+            if matches!(
+                args.as_str(),
+                "pause" | "resume" | "retry" | "status" | "list" | "next" | "run" | "discard"
+            ) || args.starts_with("remove ")
+            {
+                if let Err(error) = download_checkpoint_command(app, &args, tx) {
+                    app.status_text = format!("Download: {error}");
+                }
+                return;
+            }
             let Some(card) = app.selected_card().cloned() else {
                 app.status_text = "Select a video or playlist first".into();
                 return;
@@ -5694,6 +6012,8 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
         }
         Command::Toggle => send_player_command(app, IpcCommand::TogglePause),
         Command::Stop => {
+            app.radio_enabled = false;
+            app.radio_recent.clear();
             app.pending_queue_launch = None;
             app.pending_subtitle = None;
             app.checkpoint_playback(true);
@@ -5842,6 +6162,21 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
             }
             .into();
         }
+        Command::Radio(action) => {
+            if action == "off" {
+                app.radio_enabled = false;
+                app.radio_recent.clear();
+                app.status_text = "Radio off; queued videos preserved".into();
+            } else {
+                app.radio_enabled = action == "on";
+                let count = append_radio_batch(app);
+                app.status_text = if count == 0 {
+                    "Radio: no fresh related videos available".into()
+                } else {
+                    format!("Radio · queued {count} related videos")
+                };
+            }
+        }
         Command::Chapter(action) => jump_chapter(app, &action),
         Command::LocalCollection(kind, args) => {
             if let Err(error) = local_collection_command(app, &kind, &args, tx) {
@@ -5849,20 +6184,34 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
             }
         }
         Command::Transcript(query) => {
-            let result = app
-                .player
-                .current_video_id()
-                .ok_or_else(|| anyhow::anyhow!("Play a local video first"))
-                .and_then(|id| yute::transcript::search_sidecar(std::path::Path::new(id), &query));
-            match result {
-                Ok(rows) if !rows.is_empty() => {
-                    app.command_help = Some(format!(
-                        "Transcript matches (up to 10)\n\n{}\n\n:seek <timestamp>",
-                        rows.join("\n")
-                    ))
-                }
-                Ok(_) => app.status_text = "No transcript matches".into(),
-                Err(error) => app.status_text = format!("Transcript: {error}"),
+            if let Some(task) = app.transcript_task.take() {
+                task.abort();
+            }
+            app.transcript_request = app.transcript_request.wrapping_add(1);
+            let Some(id) = app.player.current_video_id().map(str::to_owned) else {
+                app.status_text = "Play a video first".into();
+                return;
+            };
+            if std::path::Path::new(&id).is_absolute() {
+                show_transcript_result(
+                    app,
+                    yute::transcript::search_sidecar(std::path::Path::new(&id), &query),
+                );
+            } else if app.private_session {
+                app.status_text = "Remote transcript requests are disabled in private mode".into();
+            } else {
+                let request = app.transcript_request;
+                let namespace = app.account_store.cache_namespace();
+                let task = tokio::spawn(async move {
+                    let rows = yute_core::transcript::public_english_caption(&id)
+                        .await
+                        .map(|text| yute::transcript::search_text(&text, &query));
+                    let _ = tx
+                        .send(AppEvent::TranscriptLoaded(request, namespace, id, rows))
+                        .await;
+                });
+                app.transcript_task = Some(task.abort_handle());
+                app.status_text = "Fetching public English captions…".into();
             }
         }
         Command::DeArrow => {
@@ -6298,6 +6647,87 @@ fn apply_subtitle_action(app: &mut App, action: &str) {
     }
 }
 
+fn show_transcript_result(app: &mut App, result: anyhow::Result<Vec<String>>) {
+    match result {
+        Ok(rows) if !rows.is_empty() => {
+            app.command_help = Some(format!(
+                "Transcript matches (up to 10)\n\n{}\n\n:seek <timestamp>",
+                rows.join("\n")
+            ))
+        }
+        Ok(_) => app.status_text = "No transcript matches".into(),
+        Err(error) => app.status_text = format!("Transcript: {error}"),
+    }
+}
+
+fn show_local_cards(app: &mut App, title: String, bookmarks: bool, items: Vec<Card>) {
+    app.transition(Screen::Collections, true);
+    app.detail_route = Some(yute::app::DetailRoute::LocalCollection { title, bookmarks });
+    app.chips.clear();
+    app.active_chip_index = 0;
+    app.items = items;
+    app.focus = Focus::Content;
+    app.status_text = format!("{} collection items", app.items.len());
+}
+
+fn fetch_group_feed(
+    app: &mut App,
+    name: &str,
+    channels: &[yute::backend::models::ChannelCard],
+    tx: Sender<AppEvent>,
+) {
+    let title = format!("Group feed: {name}");
+    show_local_cards(app, title, false, Vec::new());
+    let backend = Arc::clone(&app.backend);
+    let generation = app.begin_feed_request();
+    // Bound both requests and memory; first page per channel, no background polling.
+    let ids = channels
+        .iter()
+        .take(8)
+        .map(|c| c.id.clone())
+        .collect::<Vec<_>>();
+    tokio::spawn(async move {
+        let mut pages = Vec::new();
+        for id in ids {
+            if let Ok(Ok(page)) = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                backend.channel(&id, yute::backend::models::ChannelTab::Videos),
+            )
+            .await
+            {
+                pages.push(
+                    page.items
+                        .into_iter()
+                        .filter(|c| matches!(c, Card::Video(_)))
+                        .take(16)
+                        .collect::<std::collections::VecDeque<_>>(),
+                );
+            }
+        }
+        let result = if pages.is_empty() {
+            Err(anyhow::anyhow!("No group channels could be loaded"))
+        } else {
+            let mut items = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..16 {
+                for page in &mut pages {
+                    if let Some(card) = page.pop_front() {
+                        if seen.insert(card.id().to_owned()) {
+                            items.push(card);
+                        }
+                    }
+                }
+            }
+            Ok(yute::backend::models::FeedPage {
+                chips: Vec::new(),
+                items,
+                continuation: None,
+            })
+        };
+        let _ = tx.send(AppEvent::FeedLoaded(generation, result)).await;
+    });
+}
+
 fn local_collection_command(
     app: &mut App,
     kind: &str,
@@ -6311,6 +6741,7 @@ fn local_collection_command(
         "Local collections are disabled in private mode"
     );
     let path = Collections::path(&app.account_store.cache_namespace())?;
+    let _guard = yute_core::state_lock::acquire(&path)?;
     let mut state = Collections::load(&path)?;
     let args: Vec<_> = args.split_whitespace().collect();
     let clean = |s: &str| {
@@ -6343,6 +6774,45 @@ fn local_collection_command(
         }
     };
     match (kind, args.as_slice()) {
+        ("playlist", ["browse", name]) => {
+            let items = state
+                .playlists
+                .get(*name)
+                .context("Playlist not found")?
+                .iter()
+                .cloned()
+                .map(Card::Video)
+                .collect();
+            show_local_cards(app, format!("Local playlist: {name}"), false, items);
+        }
+        ("bookmark", ["browse"]) => {
+            let items = state
+                .bookmarks
+                .values()
+                .map(|b| {
+                    let mut video = b.video.clone();
+                    video.resume_time_sec = Some(b.seconds);
+                    Card::Video(video)
+                })
+                .collect();
+            show_local_cards(app, "Bookmarks".into(), true, items);
+        }
+        ("group", ["browse", name]) => {
+            let items = state
+                .groups
+                .get(*name)
+                .context("Group not found")?
+                .iter()
+                .cloned()
+                .map(Card::Channel)
+                .collect();
+            show_local_cards(app, format!("Channel group: {name}"), false, items);
+        }
+        ("group", ["feed", name]) => {
+            let channels = state.groups.get(*name).context("Group not found")?;
+            fetch_group_feed(app, name, channels, tx);
+        }
+
         ("playlist", [] | ["list"]) => show(
             app,
             "Local playlists",

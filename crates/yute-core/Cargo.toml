@@ -1,6 +1,6 @@
 [package]
 name = "yute-core"
-version = "0.1.1"
+version = "0.2.0-rc.4"
 edition = "2021"
 description = "Core engine for yute: InnerTube TV client, OAuth, parser, playback tracking, queue, and mpv controller"
 license = "MIT"

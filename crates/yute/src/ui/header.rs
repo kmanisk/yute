@@ -13,6 +13,10 @@ pub fn route_name(app: &App) -> String {
         Screen::Playlists => "Playlists".into(),
         Screen::Queue => "Queue".into(),
         Screen::LocalVideos => "Local".into(),
+        Screen::Collections => match &app.detail_route {
+            Some(crate::app::DetailRoute::LocalCollection { title, .. }) => title.clone(),
+            _ => "Collections".into(),
+        },
         Screen::Settings => "Settings".into(),
         Screen::Accounts => "Account".into(),
         Screen::Watch => "Watch".into(),

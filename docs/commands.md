@@ -14,10 +14,11 @@ Press `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry pr
 | `:audio-only on\|off` | — | Prefer audio-only streams on subsequent direct MPV playback. |
 | `:speed <0.25..4>` | — | Set playback speed and remember it for this channel. |
 | `:chapter next\|prev\|<number>\|list\|find <text>` | — | Jump to or search video chapters. |
-| `:transcript <text>` | — | Search a local SRT or VTT sidecar for the current local video. |
-| `:local-playlist list\|add <name>\|show <name>\|queue <name>\|remove <name> <number>` | `:lp` | Manage local playlists and append them to the queue. |
-| `:bookmark list\|add <name>\|open <name>\|remove <name>` | `:bm` | Save and reopen a playback timestamp locally. |
-| `:group list\|add <name>\|show <name>\|open <name> <number>\|remove <name> <number>` | — | Organize and open local channel groups. |
+| `:radio [on\|off]` | — | Append related videos; on refills at EOF, off stops refilling. |
+| `:transcript <text>` | — | Search local SRT/VTT or public English YouTube captions. |
+| `:local-playlist list\|add <name>\|show <name>\|browse <name>\|queue <name>\|remove <name> <number>` | `:lp` | Manage local playlists and append them to the queue. |
+| `:bookmark list\|add <name>\|open <name>\|browse\|remove <name>` | `:bm` | Save and reopen a playback timestamp locally. |
+| `:group list\|add <name>\|show <name>\|browse <name>\|feed <name>\|open <name> <number>\|remove <name> <number>` | — | Organize and open local channel groups. |
 | `:dearrow` | — | Request optional community title and thumbnail for the selected video; sends its ID hash to DeArrow. |
 | `:play-select` | — | Choose available video or audio streams for the selected video. |
 | `:audio` | — | Choose original audio streams for this playback only. |
@@ -68,7 +69,7 @@ Press `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry pr
 | `:keys` | — | Show keyboard bindings. |
 | `:shorts [on\|off\|toggle]` | — | Show or hide Shorts in browsing feeds without refetching. |
 | `:filter [all\|videos\|shorts\|live\|playlists\|channels\|members\|query]` | — | Choose a content type, or filter loaded titles locally. |
-| `:download [playlist] [video\|audio] [best\|1080p\|720p\|480p\|360p\|opus\|aac\|mp3\|flac\|m4a]` | — | Download selected media; playlist video qualities are ceilings. |
+| `:download pause\|resume\|retry\|status\|list\|next\|run\|discard\|remove <number> \| [playlist] [video\|audio] [quality]` | — | Download selected media or resume the last interrupted download. |
 | `:theme terminal\|auto\|<name>\|reload\|list\|check` | — | Select, reload or validate a semantic theme. |
 | `:graphics auto\|kitty\|iterm2\|sixel\|halfblocks\|off` | — | Apply terminal graphics mode. |
 | `:set <key> <value>` | — | Change persistent UI/content/playback settings directly. Tab completes supported keys and common values. |

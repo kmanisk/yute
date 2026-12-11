@@ -38,6 +38,7 @@ Yute keeps discovery, navigation, account views and queue management inside the 
 - **Account-aware feeds** — Anonymous, saved TV OAuth identities and explicit re-login states are isolated cleanly.
 - **Command mode** — completion plus 200-entry per-account persistent command/search history expose power-user actions without permanent chrome.
 - **Local collections and playback diagnostics** — named playlists, timestamp bookmarks, channel groups, native statistics, optional Intel playback and bounded thumbnail retention.
+- **Resumable downloads and discovery** — persistent download queue, public English transcript search, local collection views, grouped feeds, radio and optional MPV MPRIS controls.
 - **No daemon, webview or Electron** — an event-driven terminal client with near-zero idle redraw overhead.
 
 ## Screenshots

@@ -275,6 +275,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         | Screen::Playlists
         | Screen::Liked
         | Screen::LocalVideos
+        | Screen::Collections
         | Screen::Queue
         | Screen::Search
         | Screen::PlaylistView => {

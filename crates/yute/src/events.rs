@@ -76,6 +76,7 @@ pub enum AppEvent {
     ),
     MenuPlaylists(u64, anyhow::Result<FeedPage>),
     PlaylistSaved(u64, anyhow::Result<()>),
+    TranscriptLoaded(u64, String, String, anyhow::Result<Vec<String>>),
     DownloadFinished(u64, bool),
     DownloadStatus(u64, String),
     DownloadComplete(u64, anyhow::Result<yute_core::downloads::Progress>),

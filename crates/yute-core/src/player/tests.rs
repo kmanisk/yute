@@ -551,3 +551,53 @@ fn automatic_transport_keeps_stream_pairing_in_direct_mpv() {
     assert_eq!(super::effective_engine(Engine::Mpv), Engine::Mpv);
     assert_eq!(super::effective_engine(Engine::Proxy), Engine::Proxy);
 }
+
+#[tokio::test]
+async fn initial_youtube_load_failure_retries_once_and_preserves_position() {
+    let dir = TestDir::new();
+    let path = dir.0.join("refresh.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let url = "https://www.youtube.com/watch?v=VOLKJJvfAbg";
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        for _ in 0..30 {
+            let line: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(line["command"][0], "observe_property");
+        }
+        let initial: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(initial["command"][0], "loadfile");
+        assert_eq!(initial["command"][1], url);
+        let failure =
+            b"{\"event\":\"end-file\",\"reason\":\"error\",\"file_error\":\"loading failed\"}\n";
+        writer.write_all(failure).await.unwrap();
+        let retry: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(3), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(retry["command"][0], "loadfile");
+        assert_eq!(retry["command"][1], url);
+        assert_eq!(retry["command"][4]["start"], "42");
+        writer.write_all(failure).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), lines.next_line())
+                .await
+                .is_err(),
+            "unexpected third load"
+        );
+    });
+    let (tx, mut rx) = channel(32);
+    let ipc = MpvIpc::start(path, tx, Arc::new(AtomicBool::new(true))).unwrap();
+    ipc.send(IpcCommand::LoadFileWithStart(url.into(), 42.0))
+        .unwrap();
+    let status = status_matching(&mut rx, |s| s.playback_error.is_some()).await;
+    assert!(!status.file_loaded);
+    server.await.unwrap();
+}

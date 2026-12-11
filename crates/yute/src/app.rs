@@ -25,6 +25,7 @@ pub enum Screen {
     ChannelView,
     Liked,
     LocalVideos,
+    Collections,
     Queue,
     Settings,
     Accounts,
@@ -119,6 +120,7 @@ pub struct ChannelState {
 pub enum DetailRoute {
     Channel(Box<ChannelState>),
     Playlist(crate::backend::models::PlaylistCard),
+    LocalCollection { title: String, bookmarks: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -200,6 +202,9 @@ pub struct App {
     pub download_active: bool,
     pub download_request: u64,
     pub download_task: Option<tokio::task::AbortHandle>,
+    pub download_checkpoint: Option<(std::path::PathBuf, yute_core::downloads::Checkpoint)>,
+    pub download_lock: Option<std::sync::Arc<std::fs::File>>,
+    pub download_auto: Option<String>,
     pub watch_pane: WatchPane,
     pub watch_right_queue: bool,
     pub watch_queue_cards: Vec<Card>,
@@ -336,10 +341,15 @@ pub struct App {
     pub sponsor_request: Option<tokio::task::AbortHandle>,
     pub sponsor_tracker: Option<yute_core::backend::sponsorblock::SponsorBlockTracker>,
     pub eof_handled: bool,
+    pub radio_enabled: bool,
+    pub radio_recent: std::collections::VecDeque<String>,
     /// Queue head reserved until matching MPV file-loaded confirmation.
     pub pending_queue_launch: Option<(String, u64)>,
     /// Pending subtitle request tied to the current media, bounded by a deadline.
     pub pending_subtitle: Option<(String, String, std::time::Instant)>,
+    pub adaptive_buffer: yute_core::player::adaptive::AdaptiveBuffer,
+    pub transcript_request: u64,
+    pub transcript_task: Option<tokio::task::AbortHandle>,
     pub watch_right_mode: WatchRightMode,
     pub comments_cursor: usize,
 }
@@ -434,6 +444,9 @@ impl App {
             download_active: false,
             download_request: 0,
             download_task: None,
+            download_checkpoint: None,
+            download_lock: None,
+            download_auto: None,
             trace_subscriptions: None,
             trace_account_frame: None,
             trace_subscriptions_complete: None,
@@ -471,8 +484,13 @@ impl App {
             sponsor_request: None,
             sponsor_tracker: None,
             eof_handled: false,
+            radio_enabled: false,
+            radio_recent: Default::default(),
             pending_queue_launch: None,
             pending_subtitle: None,
+            adaptive_buffer: Default::default(),
+            transcript_request: 0,
+            transcript_task: None,
             auth: std::sync::Arc::clone(&auth),
             auth_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             sidebar_expanded,
@@ -823,6 +841,9 @@ r retry · :account",
         self.sponsor_tracker = None;
         self.sleep_deadline = None;
         self.eof_handled = false;
+        self.radio_enabled = false;
+        self.radio_recent.clear();
+        self.download_auto = None;
         self.pending_queue_launch = None;
         self.pending_subtitle = None;
         self.show_playback_stats = false;
@@ -1013,6 +1034,7 @@ r retry · :account",
                 | Screen::PlaylistView
                 | Screen::Queue
                 | Screen::LocalVideos
+                | Screen::Collections
         );
         let shorts_tab = matches!(&self.detail_route, Some(DetailRoute::Channel(route)) if route.tabs.get(route.active).is_some_and(|tab| tab.title.eq_ignore_ascii_case("shorts")));
         let explicit_shorts = shorts_tab || self.filter_kind == FilterKind::Shorts;
@@ -1367,6 +1389,32 @@ r retry · :account",
             dirty = true;
         }
 
+        if self.player.status_matches_video()
+            && self.player.status.file_loaded
+            && !self.config.playback.use_user_mpv_config
+        {
+            if let Some(id) = self.player.current_video_id() {
+                let remote = id.len() == 11
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                if let Some(seconds) = self.adaptive_buffer.sample(
+                    std::time::Instant::now(),
+                    self.config.playback.adaptive_buffering && remote,
+                    id,
+                    self.config.playback.stream_cache_seconds,
+                    &self.player.status,
+                ) {
+                    for name in ["cache-secs", "demuxer-readahead-secs"] {
+                        self.player
+                            .send_command(yute_core::player::ipc::IpcCommand::SetProperty(
+                                name,
+                                serde_json::json!(seconds),
+                            ));
+                    }
+                }
+            }
+        }
         self.checkpoint_playback(false);
         dirty |= self.expire_sleep_timer();
         if self.player.status_matches_video()

@@ -49,6 +49,7 @@ fn human_screen(screen: Screen) -> &'static str {
         Screen::ChannelView => "Channel",
         Screen::Liked => "Liked videos",
         Screen::LocalVideos => "Local videos",
+        Screen::Collections => "Collections",
         Screen::Queue => "Queue",
         Screen::Settings => "Settings",
         Screen::Accounts => "Accounts",

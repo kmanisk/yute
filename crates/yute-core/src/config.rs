@@ -80,6 +80,9 @@ pub struct KeyConfig {
     pub quit: String,
     /// Extra Alt-letter aliases for named safe actions.
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// Explicit normal/watch single-character overrides.
+    pub normal: std::collections::BTreeMap<String, String>,
+    pub watch: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for KeyConfig {
@@ -91,6 +94,8 @@ impl Default for KeyConfig {
             center: "zz".into(),
             quit: String::new(),
             shortcuts: Default::default(),
+            normal: Default::default(),
+            watch: Default::default(),
         }
     }
 }
@@ -271,6 +276,8 @@ pub struct PlaybackConfig {
     pub audio_language: String,
     pub subtitle_language: String,
     pub use_user_mpv_config: bool,
+    pub mpris: bool,
+    pub adaptive_buffering: bool,
     pub ytdl_format: String,
     #[serde(default = "default_max_resolution")]
     pub max_resolution: String,
@@ -315,6 +322,8 @@ impl Default for PlaybackConfig {
             audio_language: "auto".into(),
             subtitle_language: "auto".into(),
             use_user_mpv_config: false,
+            mpris: false,
+            adaptive_buffering: false,
             ytdl_format: "bestvideo[height<=1080]+bestaudio/best[height<=1080]".to_string(),
             max_resolution: "1080p".to_string(),
             hwdec: "auto-safe".to_string(),

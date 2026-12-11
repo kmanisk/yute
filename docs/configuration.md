@@ -290,10 +290,44 @@ The decoded source cache retains up to 24 MiB of image data. Static encoded cove
 
 Optional aliases under `[keys.shortcuts]` accept unused lowercase Alt-letter chords, e.g. `alt-t = "settings"`. Supported actions are home, settings, queue, watch, subscriptions, search, help, refresh and watch-only stats. Reserved or invalid chords are ignored; these are additional aliases, not arbitrary rebinding of modal keys.
 
-Use `:chapter list` or `:chapter find <text>` for matching YouTube chapter metadata, then `:chapter <number>` to seek. `:transcript <text>` searches the current local video's same-name UTF-8 SRT/VTT file (512 KiB maximum), returning up to ten timestamped matches. Remote YouTube caption retrieval is not implemented.
+Use `:chapter list` or `:chapter find <text>` for matching YouTube chapter metadata, then `:chapter <number>` to seek. `:transcript <text>` searches the current local video's same-name UTF-8 SRT/VTT file (512 KiB maximum), returning up to ten timestamped matches. Public English YouTube captions are also supported as described below.
 
 ### Local collections
 
-Use `:lp add <name>`, `:lp show <name>`, `:lp queue <name>` and `:lp remove <name> <number>` for playlists. `:bm add <name>` saves the current non-live playback timestamp; `:bm open <name>` returns to it, including across launches. `:group add <name>`, `:group show <name>` and `:group open <name> <number>` organize explicitly selected YouTube channels. Each supports listing and removal. Names use letters, digits, hyphens and underscores. Show commands display at most ten items. Files are account-local, atomically written, bounded to 4 MiB; collections are disabled in private mode. Concurrent writers are not coordinated, so avoid editing the same account collections in multiple Yute instances. These are not cloud playlists or synchronized subscription feeds.
+Use `:lp add <name>`, `:lp show <name>`, `:lp queue <name>` and `:lp remove <name> <number>` for playlists. `:bm add <name>` saves the current non-live playback timestamp; `:bm open <name>` returns to it, including across launches. `:group add <name>`, `:group show <name>` and `:group open <name> <number>` organize explicitly selected YouTube channels. Each supports listing and removal. Names use letters, digits, hyphens and underscores. Show commands display at most ten items. Files are account-local, atomically written, bounded to 4 MiB; collections are disabled in private mode. Collection transactions use nonblocking advisory locks across instances. These are not cloud playlists or synchronized subscription feeds.
 
 Subtitle selection now waits briefly for matching media metadata when requested during loading. It is canceled on a new playback request or stop; no additional idle timer is introduced.
+
+### Download recovery (0.2.0-rc.1)
+
+A new download saves one bounded, account-local checkpoint before starting. Use :download status to inspect it, :download pause to stop the owned download process group, and :download resume or :download retry to restart the last incomplete request. The saved format request, quality preference and destination are retained across relaunches. With keep_partial enabled, yt-dlp is explicitly instructed to continue partial files and avoid overwriting completed files. Partial retention does not guarantee successful remote resumption for every format or upstream server. Private mode disables the controls. The persistent queue and locking behavior are described below.
+
+Canonical YouTube initial "loading failed" errors may trigger one fresh resolution attempt; the existing bounded stream expiry/recovery logic remains in place. Repeated failure is reported rather than looping.
+
+### Persistent download queue (0.2.0)
+
+A new download joins the pending FIFO when an incomplete transfer or older pending requests exist. The queue retains at most 128 requests per account; the current request is stored separately. Use:
+- :download list — inspect the pending queue.
+- :download next — start the next pending request.
+- :download run — resume the incomplete request or start the queue, continuing sequentially until completion, failure, or pause.
+- :download pause, :download resume, :download retry, :download status — control the current request.
+- :download discard — abandon the incomplete request without deleting partial files.
+- :download remove <number> — remove a pending entry without deleting any media.
+
+State transactions use nonblocking advisory locks; a separate active-transfer lock prevents simultaneous downloads for one account. The persisted queue ticket makes interrupted pending-to-active handoffs recoverable. No requests start automatically at application startup.
+
+### Browse and discover
+
+:lp browse <name>, :bm browse and :group browse <name> open navigable local cards. Bookmarks retain the saved position. :group feed <name> fetches the first page of up to eight channels and interleaves up to 16 videos per channel, deduplicating IDs. Partial channel failures can reduce the result set. Reopen the group to refresh it.
+
+:transcript <text> searches a local SRT/VTT sidecar or fetches public English YouTube captions on demand through the existing yt-dlp executable. The remote operation has a 45-second timeout, temporary storage and a 512 KiB caption read limit; it does not pass saved account credentials. Private mode disables remote caption requests.
+
+:radio appends up to 20 related videos. :radio on enables refill when the playback queue becomes empty at EOF; :radio off disables refill without removing queued items. Radio uses available matching Watch metadata, bounded recent history and the existing autoplay preference; it stops if no fresh related videos remain. Existing Mix handling is retained.
+
+### Desktop controls, key overrides and adaptive readahead
+
+[playback] mpris = true explicitly loads a supported system mpv-mpris plugin when available in the dedicated MPV profile. The plugin provides MPV media controls through D-Bus; Yute's separate queue is not an MPV playlist. This is optional and disabled by default; custom user MPV profiles remain under user control.
+
+[playback] adaptive_buffering = true enables opt-in adaptive readahead for remote media in the dedicated profile. After sustained healthy cache/throughput telemetry, the horizon may fall to half the configured ceiling (minimum five seconds); buffering stalls restore the ceiling. The configured byte caps remain unchanged. The policy is sampled during existing playback ticks and introduces no idle timer. Live horizon reduction is not yet qualified; this feature remains experimental and disabled by default.
+
+[keys.normal] and [keys.watch] allow single-character contextual overrides, e.g. j = "down" or p = "pause" in Watch. [keys.shortcuts] accepts additional Alt-letter aliases. Safe named navigation/playback actions are supported; quit, count, modal, text-entry and reserved Vim prefix keys are intentionally protected. Keyboard help includes configured overrides.

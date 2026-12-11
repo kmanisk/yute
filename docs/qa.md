@@ -212,3 +212,25 @@ The local candidate retains the explicit Intel playback mode and adds opt-in mod
 ## 0.1.1 release qualification
 
 RC3 passed 310 workspace tests and RC4/RC5 passed 312 (8 opt-in ignored), strict core/TUI Clippy and locked optimized builds. RC5 isolated MPV/PTy fixtures verified subtitle selection without the previous readiness delay, local playlists and queue append, bookmark seek and reopen across launches, private isolation, failed-load retry, native stats, terminal restoration, and Intel hardware decoding with selective script loading. Synthetic 1080p60 MPV PSS was 178319 KiB; offline terminal first-frame median 3.4 ms (n=4). Earlier real YouTube codec, ten-minute seek soak, and fallback results are retained in local handoff evidence. Intel automatic selection is opt-in; battery/Hybrid topology, remote captions, live chat content, authenticated switching, remote SponsorBlock and thumbnail-heavy RSS comparison remain unqualified. Local collection writes are atomic but not coordinated across simultaneous processes. GUI package is not published.
+
+## 0.2.0-rc.1
+
+318 workspace tests passed (8 opt-in ignored), strict Clippy and locked optimized build passed. Fake IPC validates a single generic startup retry with preserved position and final failure. Optimized PTY tests validate last-download checkpoint restart/pause/retry using a simulated downloader, private isolation, terminal restoration and real MPV queue retry. Actual remote transfer recovery and YouTube expiry injection remain unqualified.
+
+## 0.2.0-rc.2 / rc.3 consolidated feature qualification
+
+RC2 implements the persistent FIFO, collection locking and navigable views, grouped channel feeds, public caption retrieval, optional mpv-mpris integration, contextual key overrides, radio and opt-in adaptive readahead. RC3 adds ticketed recovery of interrupted FIFO handoffs and preserves ordering when new requests arrive behind an existing queue.
+
+RC2 optimized fixtures verified two queued transfers in FIFO order using a simulated downloader, pause/resume across relaunch, collection navigation, bookmark seek/reopen, private isolation, and actual playerctl pause/play on an isolated D-Bus. Real yt-dlp HTTP Range continuation against a local 8 MiB fixture retained 2,096,128 bytes, resumed at that offset and produced byte-identical output. A public English YouTube caption retrieval using the same yt-dlp options returned six cues successfully. This is a retrieval smoke test, not a full remote TUI search qualification.
+
+Controlled 300-image cached-feed Kitty-protocol PTY browsing with identical local HTTP thumbnail payloads compared the preserved 0.1.0 binary to RC2: median process PSS 126.78 vs 74.26 MiB; peak 133.57 vs 77.65 MiB; final 132.08 vs 75.06 MiB. Both requested all 300 images. This compares versions, not just the isolated cache patch; it excludes terminal-side graphics memory and is not a real network feed measurement.
+
+The RC2 original playback regression suite passed resume, subtitle selection, queue advancement, private isolation, stats and terminal restoration (median first frame 3.5 ms). First graphical Intel fixture failed to advance; isolated rerun passed real 1080p60 VAAPI-copy, selected-chat-only loading and cache caps, PSS 152888 KiB. No root cause was established for the transient failure.
+
+Remaining environmental/coverage limitations: authenticated account switching, actual Hybrid/battery comparisons, live remote fault injection, real YouTube interrupted transfer, full remote transcript TUI and group feed/radio end-to-end behavior, real adaptive-buffer throughput tests, and remote SponsorBlock/live chat remain unqualified. MPRIS requires an optional installed plugin and does not expose Yute's queue as MPV's playlist. Reserved key combinations remain protected. No public release is authorized by this local qualification alone.
+
+Final RC3: 324 passed, zero failures, eight opt-in ignored; strict Clippy, locked optimized build and all final isolated integration fixtures passed, including graphical Intel on rerun. Candidate and detailed evidence retained locally.
+
+## 0.2.0-rc.4 local deployment
+
+325 workspace tests passed; zero failures, eight opt-in ignored. Strict Clippy, optimized build, real public TUI caption/group/radio checks, real YouTube interrupted video-only download/resume and saved-account guest/authenticated round-trip passed. Installed binary smoke passed. Adaptive full-cache criterion has unit coverage but live horizon reduction remains unqualified; feature stays opt-in. See local qualification summary for evidence and environmental limitations.

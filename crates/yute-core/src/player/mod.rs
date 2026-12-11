@@ -1,3 +1,4 @@
+pub mod adaptive;
 pub mod diagnostics;
 mod intel;
 pub mod ipc;
@@ -329,6 +330,20 @@ impl Player {
                 // full stock seekbar with the existing MPV seekbar setting.
                 cmd.arg("--script-opts=osc-layout=slimbottombar")
                     .arg("--osd-bar=no");
+            }
+        }
+
+        if cfg.playback.mpris && !cfg.playback.use_user_mpv_config && !self.diagnostic {
+            // Explicit opt-in: do not load all system/user scripts.
+            if let Some(plugin) = [
+                "/usr/lib/mpv-mpris/mpris.so",
+                "/usr/lib64/mpv-mpris/mpris.so",
+                "/etc/mpv/scripts/mpris.so",
+            ]
+            .iter()
+            .find(|p| std::path::Path::new(p).is_file())
+            {
+                cmd.arg(format!("--script={plugin}"));
             }
         }
 

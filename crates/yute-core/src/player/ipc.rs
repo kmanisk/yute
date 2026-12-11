@@ -157,6 +157,16 @@ fn expiry_error(error: &str) -> bool {
     error.contains("403") || error.contains("410") || error.contains("expired")
 }
 
+/// MPV commonly collapses yt-dlp/CDN startup failures to "loading failed".
+/// Re-resolve canonical YouTube media once, never arbitrary URLs or local files.
+fn retryable_direct_failure(url: &str, loaded_once: bool, error: &str) -> bool {
+    direct_youtube_url(url)
+        && (loaded_once
+            || expiry_error(error)
+            || error.eq_ignore_ascii_case("loading failed")
+            || error.eq_ignore_ascii_case("loading failed or aborted"))
+}
+
 fn valid_bitrate(data: Option<&Value>) -> Option<f64> {
     data.and_then(Value::as_f64)
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -612,7 +622,7 @@ impl MpvIpc {
                                                 if failed && active_proxy.is_none() && !direct_refresh_attempted {
                                                     if let Some((url,format)) = &current_media {
                                                         let error = val.get("file_error").and_then(Value::as_str).unwrap_or("");
-                                                        if direct_youtube_url(url) && (loaded_once || expiry_error(error)) {
+                                                        if retryable_direct_failure(url, loaded_once, error) {
                                                             let target = requested_seek_target.unwrap_or(status.time_pos).max(0.0);
                                                             direct_refresh_attempted = true;
                                                             pause_after_load = status.paused;
@@ -716,6 +726,25 @@ mod bitrate_tests {
         );
         assert!(expiry_error("HTTP 403 Forbidden"));
         assert!(!expiry_error("unsupported codec"));
+    }
+
+    #[test]
+    fn startup_refresh_is_limited_to_canonical_youtube_failures() {
+        let url = "https://www.youtube.com/watch?v=VOLKJJvfAbg";
+        assert!(retryable_direct_failure(url, false, "loading failed"));
+        assert!(retryable_direct_failure(url, false, "HTTP 403"));
+        assert!(retryable_direct_failure(url, true, "unknown error"));
+        assert!(!retryable_direct_failure(url, false, "unsupported codec"));
+        assert!(!retryable_direct_failure(
+            "/tmp/video.mp4",
+            true,
+            "loading failed"
+        ));
+        assert!(!retryable_direct_failure(
+            "https://example.org/watch?v=VOLKJJvfAbg",
+            false,
+            "loading failed"
+        ));
     }
 
     #[test]
