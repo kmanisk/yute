@@ -7,6 +7,14 @@ pub enum LiveState {
     Upcoming,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MembershipState {
+    #[default]
+    None,
+    MembersOnly,
+    MembersFirst,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VideoCard {
     pub id: String,
@@ -25,7 +33,59 @@ pub struct VideoCard {
     pub resume_time_sec: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct VideoMetadataRef<'a> {
+    pub views: Option<&'a str>,
+    pub published: Option<&'a str>,
+    pub live_state: &'a LiveState,
+    pub scheduled_start: Option<&'a str>,
+    pub badges: &'a [String],
+}
+
 impl VideoCard {
+    pub fn membership(&self) -> MembershipState {
+        let mut members_only = false;
+        for badge in &self.badges {
+            let label = badge.to_ascii_lowercase();
+            if label.contains("members first") || label.contains("early access") {
+                return MembershipState::MembersFirst;
+            }
+            if label.contains("members only") || label.contains("members-only") {
+                members_only = true;
+            }
+        }
+        if members_only {
+            MembershipState::MembersOnly
+        } else {
+            MembershipState::None
+        }
+    }
+
+    pub fn membership_label(&self) -> Option<&'static str> {
+        match self.membership() {
+            MembershipState::None => None,
+            MembershipState::MembersOnly => Some("Members only"),
+            MembershipState::MembersFirst => Some("Members first"),
+        }
+    }
+
+    /// Structured view over card metadata without changing the serialized card
+    /// shape. Upcoming cards reuse YouTube's published/schedule text as the
+    /// scheduled-start label when the renderer supplied one.
+    pub fn metadata(&self) -> VideoMetadataRef<'_> {
+        VideoMetadataRef {
+            views: self.views.as_deref(),
+            published: self.published.as_deref(),
+            live_state: &self.live,
+            scheduled_start: if self.live == LiveState::Upcoming {
+                self.published.as_deref()
+            } else {
+                None
+            },
+            badges: &self.badges,
+        }
+    }
+
     pub fn resolved_resume_sec(&self) -> Option<u64> {
         if let Some(sec) = self.resume_time_sec {
             if sec > 5 {
@@ -302,4 +362,12 @@ pub struct ChannelPage {
     pub tabs: Vec<ChannelLink>,
     pub subscribed: Option<bool>,
     pub feed: FeedPage,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ChannelDetails {
+    pub description: String,
+    pub video_count: Option<String>,
+    pub join_url: Option<String>,
+    pub notification_state: Option<String>,
 }

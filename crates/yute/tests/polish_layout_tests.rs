@@ -76,6 +76,8 @@ fn shell_geometry_and_rendering_matrix() {
                     tabs: vec![],
                     active: 0,
                     subscribed: None,
+                    details: None,
+                    description_expanded: false,
                     pages: Default::default(),
                 }))),
                 Screen::PlaylistView => Some(DetailRoute::Playlist(playlist())),
@@ -115,8 +117,7 @@ fn shell_geometry_and_rendering_matrix() {
                 } else {
                     shell.content
                 };
-                let geometry =
-                    GridGeometry::new(grid_area, &app.config.grid, app.cell_w_px, app.cell_h_px);
+                let geometry = GridGeometry::for_app(grid_area, &app);
                 if !matches!(screen, Screen::Settings | Screen::Help) {
                     assert_eq!(app.rendered_rows, geometry.visible_rows);
                 }
@@ -151,16 +152,18 @@ fn selected_grid_card_highlights_title_without_tinting_artwork() {
     let buffer = terminal.backend().buffer();
     let selected_x = shell.content.x + g.first_column_offset;
     let selected_y = shell.content.y;
-    assert_eq!(buffer[(selected_x, selected_y)].fg, app.theme.accent);
-    assert_eq!(buffer[(selected_x + 1, selected_y + 1)].bg, app.theme.bg);
-    let title_y = selected_y + 1 + g.thumbnail_height;
-    assert!(buffer[(selected_x + 1, title_y)]
+    assert!(!buffer[(selected_x, selected_y)]
+        .modifier
+        .contains(ratatui::style::Modifier::REVERSED));
+    let title_y = selected_y + g.thumbnail_height_for(0);
+    assert!(buffer[(selected_x, title_y)]
         .modifier
         .contains(ratatui::style::Modifier::REVERSED));
     let next_x = selected_x + g.column_stride;
-    assert!(buffer[(next_x + 1, title_y)]
+    assert!(!buffer[(next_x, title_y)]
         .modifier
-        .contains(ratatui::style::Modifier::DIM));
+        .intersects(ratatui::style::Modifier::DIM | ratatui::style::Modifier::REVERSED));
+    assert_eq!(buffer[(next_x, title_y)].fg, app.theme.text);
 }
 #[test]
 fn resize_preserves_selected_entity_and_complete_rows() {
@@ -327,9 +330,10 @@ fn sidebar_density_and_selection_match_recorded_window_sizes() {
             let x = shell.content.x
                 + column as u16 * g.column_stride
                 + column.saturating_sub(extra_start) as u16;
-            let y =
-                shell.content.y + (app.selected_index / g.columns - scroll) as u16 * g.row_stride;
-            assert_eq!(terminal.backend().buffer()[(x, y)].symbol(), "╔");
+            let visible_row = app.selected_index / g.columns - scroll;
+            let y = shell.content.y + g.row_offset(visible_row);
+            assert_ne!(terminal.backend().buffer()[(x, y)].symbol(), "╔");
+            assert_eq!(g.column_stride.saturating_sub(g.card_width), 2);
             assert!(!(0..w)
                 .map(|x| terminal.backend().buffer()[(x, shell.pane.y)].symbol())
                 .collect::<String>()
@@ -355,21 +359,22 @@ fn watch_progress_uses_thin_border_without_covering_thumbnail_cells() {
     }
     let mut after = Terminal::new(TestBackend::new(123, 31)).unwrap();
     after.draw(|f| ui::draw(f, &mut app)).unwrap();
-    let x = shell.content.x + 1;
-    let y = shell.content.y + 1;
-    for row in y..y + g.thumbnail_height {
-        for col in x..x + g.thumbnail_width {
+    let x = shell.content.x;
+    let y = shell.content.y;
+    let thumb_h = g.thumbnail_height_for(0);
+    for row in y..y + thumb_h.saturating_sub(1) {
+        for col in x..x + g.card_width {
             assert_eq!(
                 before.backend().buffer()[(col, row)],
                 after.backend().buffer()[(col, row)]
             );
         }
     }
-    let border = (x..x + g.thumbnail_width)
-        .map(|col| after.backend().buffer()[(col, shell.content.y + g.card_height - 1)].symbol())
+    let progress = (x..x + g.card_width)
+        .map(|col| after.backend().buffer()[(col, y + thumb_h - 1)].symbol())
         .collect::<String>();
-    assert!(border.contains('━'));
-    assert!(!border.contains('█') && !border.contains('░'));
+    assert!(progress.contains('━'));
+    assert!(!progress.contains('█') && !progress.contains('░'));
 }
 #[test]
 fn account_header_has_padding_and_reset_does_not_submit_a_blank_frame() {
@@ -400,29 +405,36 @@ fn home_and_search_share_framed_two_row_layout_at_screenshot_geometry() {
         app.search_query = "bbs".into();
         let shell = ShellLayout::new(Rect::new(0, 0, 113, 28), &app);
         assert!(shell.title.is_empty());
-        let g = GridGeometry::new(shell.content, &app.config.grid, 15.0, 38.0);
+        let g = GridGeometry::for_app(shell.content, &app);
+        if screen == Screen::Search {
+            assert_eq!(g.title_rows, 2, "search must keep readable titles");
+            assert_eq!(
+                g.text_rows, 4,
+                "search must reserve a dedicated uploader line"
+            );
+        }
         assert!(g.visible_rows >= 2);
         let mut terminal = Terminal::new(TestBackend::new(113, 28)).unwrap();
         terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
         let x = shell.content.x + g.first_column_offset;
         let y = shell.content.y;
-        assert_eq!(buffer[(x, y)].symbol(), "╔");
-        assert_eq!(buffer[(x + g.card_width - 1, y)].symbol(), "╗");
-        assert_eq!(buffer[(x, y + g.card_height - 1)].symbol(), "╚");
-        assert_eq!(
-            buffer[(x + g.card_width - 1, y + g.card_height - 1)].symbol(),
-            "╝"
-        );
+        assert_eq!(buffer[(x, y)].symbol(), "▒");
         assert!(
             g.complete_rows >= 2,
             "screenshot geometry must fit two complete rows"
         );
-        let second_y = y + g.row_stride;
-        assert_eq!(buffer[(x, second_y)].symbol(), "┌");
-        assert_eq!(buffer[(x, second_y + g.card_height - 1)].symbol(), "└");
-        assert!(second_y + g.card_height <= shell.content.bottom());
+        let first_bottom = y + g.card_height_for(0);
+        let second_y = y + g.row_offset(1);
+        assert_eq!(second_y, first_bottom + 1, "card rows use one blank row");
+        assert_eq!(buffer[(x, second_y)].symbol(), "▒");
+        assert!(second_y + g.card_height_for(1) <= shell.content.bottom());
         if screen == Screen::Search {
+            let uploader_y = y + g.thumbnail_height_for(0) + g.title_rows;
+            let uploader = (x..(x + g.card_width))
+                .map(|col| buffer[(col, uploader_y)].symbol())
+                .collect::<String>();
+            assert!(uploader.contains("Readable Channel"), "{uploader}");
             let header = (0..113)
                 .map(|x| buffer[(x, 0)].symbol())
                 .collect::<String>();
@@ -463,6 +475,8 @@ fn strongest_shorts_hiding_still_allows_explicit_shorts_tabs() {
         }],
         active: 0,
         subscribed: None,
+        details: None,
+        description_expanded: false,
         pages: Default::default(),
     })));
     assert_eq!(app.filtered_items().len(), 30);
@@ -491,7 +505,14 @@ fn compact_grid_and_settings_remain_bounded_at_requested_sizes() {
             }
         }
         let g = GridGeometry::new(Rect::new(0, 2, w, h - 3), &app.config.grid, 15., 38.);
-        assert_eq!(g.title_rows, 2);
+        assert_eq!(
+            g.title_rows,
+            if g.density == yute::ui::grid::CardDensity::Dense {
+                1
+            } else {
+                2
+            }
+        );
         assert!(g.card_width <= 44);
     }
     app.settings_index = 3;
@@ -657,6 +678,55 @@ fn anonymous_library_empty_states_offer_sign_in_in_grid_and_list() {
                 .collect::<String>();
             assert!(text.contains(":account add"));
             assert!(!text.contains("could not"));
+        }
+    }
+}
+
+#[test]
+fn youtube_density_matrix_uses_foot_cell_geometry() {
+    let sizes = [(80, 24), (100, 28), (135, 32), (200, 50), (320, 90)];
+    for (w, h) in sizes {
+        for sidebar in [false, true] {
+            let mut app = app();
+            app.screen = Screen::Home;
+            app.sidebar_expanded = sidebar;
+            app.config.grid.density = "auto".into();
+            app.cell_w_px = 14.;
+            app.cell_h_px = 37.;
+            let size = Rect::new(0, 0, w, h);
+            ui::prepare_viewport(&mut app, size);
+            let shell = ShellLayout::new(size, &app);
+            let grid = GridGeometry::new(shell.content, &app.config.grid, 14., 37.);
+            eprintln!(
+                "{w}x{h} sidebar={sidebar}: {}x{} {:?} card={} thumb={}",
+                grid.columns,
+                grid.visible_rows,
+                grid.density,
+                grid.card_width,
+                grid.thumbnail_height_for(0)
+            );
+            assert_eq!(app.rendered_columns, grid.columns);
+            assert_eq!(app.rendered_rows, grid.visible_rows);
+            assert_eq!(grid.column_stride.saturating_sub(grid.card_width), 2);
+            for row in 1..grid.visible_rows {
+                let previous_bottom = grid.row_offset(row - 1) + grid.card_height_for(row - 1);
+                assert_eq!(grid.row_offset(row), previous_bottom + 1);
+            }
+            let last = grid.visible_rows.saturating_sub(1);
+            let used = grid.row_offset(last) + grid.card_height_for(last);
+            assert!(shell.content.height.saturating_sub(used) <= 1);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+            assert_eq!(terminal.backend().buffer().area, size);
+            if w == 100 {
+                assert!(grid.columns >= 3 && grid.visible_rows >= 2);
+            }
+            if w == 135 && !sidebar {
+                assert!(grid.columns >= 5 && grid.visible_rows >= 3);
+            }
+            if w == 135 && sidebar {
+                assert!(grid.columns >= 4 && grid.visible_rows >= 3);
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Small command registry shared by parsing, completion and command help.
 use crate::app::Screen;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -21,6 +22,17 @@ pub enum Command {
     Next,
     Prev,
     Seek(f64, bool),
+    Speed(f64),
+    Chapter(String),
+    Repeat(bool),
+    AbLoop(Option<(f64, f64)>),
+    AudioOnly(bool),
+    Subtitles(String),
+    SponsorBlock(bool),
+    Sleep(Option<u16>),
+    QueueRepeat(bool),
+    QueueShuffle,
+    DeArrow,
     Volume(f64, bool),
     Mute,
     Quality(Option<String>),
@@ -45,6 +57,7 @@ pub enum Command {
     Download(String),
     Sidebar(Option<bool>),
     Help(Option<String>),
+    HistoryClear(String),
     Quit(bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,6 +168,14 @@ fn set_command(args: &str) -> Result<Command, String> {
                 return Err("columns must be auto or 1..8".into());
             }
         }
+        "density" => match value {
+            "auto" | "comfortable" | "compact" | "dense" => {}
+            _ => return Err("density must be auto|comfortable|compact|dense".into()),
+        },
+        "card-avatars" => match value {
+            "auto" | "on" | "off" => {}
+            _ => return Err("card-avatars must be auto|on|off".into()),
+        },
         "min-card-width" => match value.parse::<u16>() {
             Ok(width) if (28..=40).contains(&width) => {}
             _ => return Err("min-card-width must be 28..40".into()),
@@ -199,8 +220,16 @@ fn set_command(args: &str) -> Result<Command, String> {
             "auto" | "keep" | "strip" => {}
             _ => return Err("emoji must be auto|keep|strip".into()),
         },
-        "sidebar-channels" | "start-anonymous" | "autoplay" | "history-sync" | "osd-bar"
-        | "user-mpv-config" => match value {
+        "sidebar-channels"
+        | "start-anonymous"
+        | "autoplay"
+        | "history-sync"
+        | "osd-bar"
+        | "user-mpv-config"
+        | "search-remember"
+        | "enhanced-bitrate"
+        | "original-audio"
+        | "remember-channel-speed" => match value {
             "on" | "off" | "true" | "false" | "yes" | "no" => {}
             _ => return Err(format!("{key} must be on|off")),
         },
@@ -227,21 +256,82 @@ fn queue(args: &str) -> Result<Command, String> {
         "next" => Ok(Command::QueueAdd(true)),
         "remove" => Ok(Command::QueueRemove),
         "clear" => Ok(Command::QueueClear),
-        _ => Err("Usage: :queue [add|next|remove|clear]".into()),
+        "shuffle" => Ok(Command::QueueShuffle),
+        "repeat on" => Ok(Command::QueueRepeat(true)),
+        "repeat off" => Ok(Command::QueueRepeat(false)),
+        _ => Err("Usage: :queue [add|next|remove|clear|shuffle|repeat on|repeat off]".into()),
+    }
+}
+
+fn on_off(args: &str, command: fn(bool) -> Command) -> Result<Command, String> {
+    match args {
+        "on" => Ok(command(true)),
+        "off" => Ok(command(false)),
+        _ => Err("Expected on or off".into()),
+    }
+}
+
+fn ab_loop(args: &str) -> Result<Command, String> {
+    if args == "off" {
+        return Ok(Command::AbLoop(None));
+    }
+    let mut parts = args.split_whitespace();
+    let parse_time = |value: Option<&str>| -> Result<f64, String> {
+        match seek(value.unwrap_or(""))? {
+            Command::Seek(seconds, false) if seconds >= 0.0 => Ok(seconds),
+            _ => Err("Use absolute nonnegative timestamps".into()),
+        }
+    };
+    let start = parse_time(parts.next())?;
+    let end = parse_time(parts.next())?;
+    if parts.next().is_some() || end <= start {
+        return Err("Usage: :ab-loop <start> <end> (end must follow start) or :ab-loop off".into());
+    }
+    Ok(Command::AbLoop(Some((start, end))))
+}
+
+fn subtitles(args: &str) -> Result<Command, String> {
+    if matches!(args, "" | "list" | "off" | "next") || args.parse::<u64>().is_ok_and(|id| id > 0) {
+        Ok(Command::Subtitles(if args.is_empty() {
+            "list".into()
+        } else {
+            args.into()
+        }))
+    } else {
+        Err("Usage: :subtitles [list|off|next|track-id]".into())
+    }
+}
+
+fn sleep_timer(args: &str) -> Result<Command, String> {
+    if args == "off" {
+        return Ok(Command::Sleep(None));
+    }
+    match args.parse::<u16>() {
+        Ok(minutes @ 1..=1440) => Ok(Command::Sleep(Some(minutes))),
+        _ => Err("Usage: :sleep 1..1440 (minutes) or :sleep off".into()),
     }
 }
 
 pub static REGISTRY: &[Spec] = &[
+    Spec { name:"subtitles", aliases:&["subs-track"], usage:"subtitles [list|off|next|track-id]", description:"List or select available MPV subtitle tracks.", parse:subtitles },
+    Spec { name:"sponsorblock", aliases:&[], usage:"sponsorblock on|off", description:"Opt in to sponsor-segment skipping for this session; sends public video IDs to SponsorBlock.", parse:|a|on_off(a,Command::SponsorBlock) },
+    Spec { name:"sleep", aliases:&[], usage:"sleep <minutes>|off", description:"Stop playback after 1–1440 minutes, or cancel the timer.", parse:sleep_timer },
+    Spec { name:"repeat", aliases:&[], usage:"repeat on|off", description:"Repeat the current video until disabled or a different video is opened.", parse:|a| on_off(a,Command::Repeat) },
+    Spec { name:"ab-loop", aliases:&[], usage:"ab-loop <start> <end>|off", description:"Repeat a section using seconds or mm:ss timestamps.", parse:ab_loop },
+    Spec { name:"audio-only", aliases:&[], usage:"audio-only on|off", description:"Prefer audio-only streams on subsequent direct MPV playback.", parse:|a| on_off(a,Command::AudioOnly) },
+    Spec { name:"speed", aliases:&[], usage:"speed <0.25..4>", description:"Set playback speed and remember it for this channel.", parse:|a| { let v=finite_number(a)?; if (0.25..=4.0).contains(&v) { Ok(Command::Speed(v)) } else { Err("Speed must be 0.25..4".into()) } } },
+    Spec { name:"chapter", aliases:&[], usage:"chapter next|prev|<number>", description:"Jump to a chapter (one-based number).", parse:|a| if matches!(a,"next"|"prev") || a.parse::<usize>().is_ok_and(|n| n>0) { Ok(Command::Chapter(a.into())) } else { Err("Usage: :chapter next|prev|<number>".into()) } },
+    Spec { name:"dearrow", aliases:&[], usage:"dearrow", description:"Request optional community title and thumbnail for the selected video; sends its ID hash to DeArrow.", parse:|a| no_args(a,Command::DeArrow) },
     Spec { name:"play-select", aliases:&[], usage:"play-select", description:"Choose available video or audio streams for the selected video.", parse:|a| if a.is_empty() {Ok(Command::PlaySelect)} else {Err("Usage: :play-select".into())} },
     Spec { name:"audio", aliases:&[], usage:"audio", description:"Choose original audio streams for this playback only.", parse:|a| if a.is_empty() {Ok(Command::Audio)} else {Err("Usage: :audio".into())} },
     Spec { name:"quality", aliases:&[], usage:"quality [480p|720p|1080p|1440p|2160p|best]", description:"Show quality or reload the active stream at its current position with a new limit.", parse:|a| match a { "" => Ok(Command::Quality(None)), "480"|"480p"|"720"|"720p"|"1080"|"1080p"|"1440"|"1440p"|"2160"|"2160p"|"4k"|"best" => Ok(Command::Quality(Some(if a=="4k" {"2160p".into()} else if a.chars().all(|c|c.is_ascii_digit()) {format!("{a}p")} else {a.into()}))), _=> Err("Usage: :quality 480p|720p|1080p|1440p|2160p|best".into()) } },
     Spec { name:"home", aliases:&[], usage:"home", description:"Open Home.", parse:|a| no_args(a,Command::Navigate(Screen::Home)) },
     Spec { name:"subscriptions", aliases:&["subs"], usage:"subscriptions", description:"Open the subscriptions feed.", parse:|a| no_args(a,Command::Navigate(Screen::Subscriptions)) },
-    Spec { name:"history", aliases:&[], usage:"history", description:"Open account watch history.", parse:|a| no_args(a,Command::Navigate(Screen::History)) },
+    Spec { name:"history", aliases:&[], usage:"history [clear search|command|all]", description:"Open account watch history, or clear persisted input history.", parse:|a| match a {""=>Ok(Command::Navigate(Screen::History)), "clear search"=>Ok(Command::HistoryClear("search".into())), "clear command"=>Ok(Command::HistoryClear("command".into())), "clear all"=>Ok(Command::HistoryClear("all".into())), _=>Err("Usage: :history [clear search|command|all]".into())} },
     Spec { name:"watch-later", aliases:&["wl"], usage:"watch-later", description:"Open YouTube Watch Later. Mutations are unavailable.", parse:|a| library(a,Screen::WatchLater) },
     Spec { name:"liked", aliases:&[], usage:"liked", description:"Open liked videos.", parse:|a| no_args(a,Command::Navigate(Screen::Liked)) },
     Spec { name:"playlists", aliases:&[], usage:"playlists", description:"Open your library playlists.", parse:|a| no_args(a,Command::Navigate(Screen::Playlists)) },
-    Spec { name:"queue", aliases:&[], usage:"queue [add|next|remove|clear]", description:"Open the local queue; add selected video, prepend it, remove selected queue entry, or clear. Example: :queue add", parse:queue },
+    Spec { name:"queue", aliases:&[], usage:"queue [add|next|remove|clear|shuffle|repeat on|repeat off]", description:"Open, modify, shuffle or repeat the local playback queue.", parse:queue },
     Spec { name:"local", aliases:&[], usage:"local", description:"Browse configured local videos.", parse:|a| no_args(a,Command::Navigate(Screen::LocalVideos)) },
     Spec { name:"settings", aliases:&["config"], usage:"settings", description:"Open settings.", parse:|a| no_args(a,Command::Navigate(Screen::Settings)) },
     Spec { name:"account", aliases:&["accounts", "acc", "a"], usage:"account [name|index|add|remove <name>|anon|whoami]", description:"Switch accounts, add a TV login, remove a saved account, or inspect the active session.", parse:|a| Ok(Command::Account(a.into())) },
@@ -282,7 +372,7 @@ pub static REGISTRY: &[Spec] = &[
     } },
     Spec { name:"keys", aliases:&[], usage:"keys", description:"Show keyboard bindings.", parse:|a| no_args(a, Command::Keys) },
     Spec { name:"shorts", aliases:&[], usage:"shorts [on|off|toggle]", description:"Show or hide Shorts in browsing feeds without refetching.", parse:|a| match a {"on"=>Ok(Command::Shorts(Some(true))),"off"=>Ok(Command::Shorts(Some(false))),""|"toggle"=>Ok(Command::Shorts(None)),_=>Err("Usage: :shorts on|off|toggle".into())} },
-    Spec { name:"filter", aliases:&[], usage:"filter [all|videos|shorts|live|playlists|channels|query]", description:"Choose a content type, or filter loaded titles locally.", parse:|a| Ok(Command::Filter(a.into())) },
+    Spec { name:"filter", aliases:&[], usage:"filter [all|videos|shorts|live|playlists|channels|members|query]", description:"Choose a content type, or filter loaded titles locally.", parse:|a| Ok(Command::Filter(a.into())) },
     Spec { name:"download", aliases:&[], usage:"download [playlist] [video|audio] [best|1080p|720p|480p|360p|opus|aac|mp3|flac|m4a]", description:"Download selected media; playlist video qualities are ceilings.", parse:|a|{if a.split_whitespace().all(|s|matches!(s,"playlist"|"video"|"audio"|"best"|"2160p"|"1440p"|"1080p"|"720p"|"480p"|"360p"|"opus"|"aac"|"mp3"|"flac"|"m4a")){Ok(Command::Download(a.into()))}else{Err("Invalid download mode or quality".into())}} },
     Spec { name:"theme", aliases:&[], usage:"theme terminal|auto|<name>|reload|list|check", description:"Select, reload or validate a semantic theme.", parse:|a| Ok(Command::Theme(if a.is_empty(){"list".into()}else{a.into()})) },
     Spec { name:"graphics", aliases:&[], usage:"graphics auto|kitty|iterm2|sixel|halfblocks|off", description:"Apply terminal graphics mode.", parse:|a| match a {"auto"|"kitty"|"iterm2"|"sixel"|"halfblocks"|"off"|"none"=>Ok(Command::Graphics(a.into())),_=>Err("Usage: :graphics auto|kitty|iterm2|sixel|halfblocks|off".into())} },
@@ -322,7 +412,21 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
     let input = input.trim_start();
     let subcommands: &[(&str, &[&str])] = &[
         ("account", &["add", "remove", "anon", "whoami"]),
-        ("queue", &["add", "next", "remove", "clear"]),
+        (
+            "queue",
+            &[
+                "add",
+                "next",
+                "remove",
+                "clear",
+                "shuffle",
+                "repeat on",
+                "repeat off",
+            ],
+        ),
+        ("subtitles", &["list", "off", "next"]),
+        ("sponsorblock", &["on", "off"]),
+        ("sleep", &["off"]),
         ("comment", &["new", "reply", "delete", "like", "dislike"]),
         (
             "filter",
@@ -342,6 +446,8 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
                 "icons",
                 "quality",
                 "columns",
+                "density",
+                "card-avatars",
                 "min-card-width",
                 "scrolloff",
                 "action-bar",
@@ -356,6 +462,9 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
                 "codec",
                 "network-engine",
                 "audio-codec",
+                "enhanced-bitrate",
+                "original-audio",
+                "remember-channel-speed",
                 "hwdec",
                 "audio-language",
                 "subtitle-language",
@@ -385,6 +494,8 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
             "set columns",
             &["auto", "1", "2", "3", "4", "5", "6", "7", "8"],
         ),
+        ("set density", &["auto", "comfortable", "compact", "dense"]),
+        ("set card-avatars", &["auto", "on", "off"]),
         ("set action-bar", &["auto", "off"]),
         ("set codec", &["auto", "av1", "vp9", "h264"]),
         ("set audio-codec", &["auto", "opus", "aac"]),
@@ -403,6 +514,15 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
         ("set start-anonymous", &["on", "off"]),
         ("set autoplay", &["on", "off"]),
         ("set history-sync", &["on", "off"]),
+        ("set search-remember", &["on", "off"]),
+        ("set enhanced-bitrate", &["on", "off"]),
+        ("set original-audio", &["on", "off"]),
+        ("set remember-channel-speed", &["on", "off"]),
+        ("chapter", &["next", "prev"]),
+        ("repeat", &["on", "off"]),
+        ("ab-loop", &["off"]),
+        ("audio-only", &["on", "off"]),
+        ("history clear", &["search", "command", "all"]),
         ("set osd-bar", &["on", "off"]),
         ("set user-mpv-config", &["on", "off"]),
         ("copy", &["url", "title", "channel"]),
@@ -464,6 +584,35 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
     });
     matches.into_iter().map(|(_, name)| name).collect()
 }
+fn markdown_cell(text: &str) -> String {
+    text.replace('|', r"\|").replace('\n', " ")
+}
+
+pub fn markdown_reference() -> String {
+    let mut out = String::from(
+        "# Command mode\n\nGenerated from `crates/yute/src/commands.rs::REGISTRY`. Do not edit the table by hand.\n\nPress `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry prefix-aware persistent history; Down past the newest match restores the draft. Tab completes commands/arguments. `:history clear search|command|all` clears persisted input history.\n\n| Command | Aliases | Description |\n| --- | --- | --- |\n",
+    );
+    for spec in REGISTRY {
+        let aliases = if spec.aliases.is_empty() {
+            "—".to_string()
+        } else {
+            spec.aliases
+                .iter()
+                .map(|alias| format!("`:{alias}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        out.push_str(&format!(
+            "| `:{}` | {} | {} |\n",
+            markdown_cell(spec.usage),
+            aliases,
+            markdown_cell(spec.description),
+        ));
+    }
+    out.push_str("\nCommands are parsed as typed actions; they never evaluate a shell. `?` opens contextual keyboard Help, while `:help [command]` describes command syntax.\n");
+    out
+}
+
 pub fn help(topic: Option<&str>) -> Result<String, String> {
     if let Some(topic) = topic {
         let s = spec(topic).ok_or_else(|| format!("No command named '{topic}'"))?;
@@ -473,48 +622,151 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct History {
     entries: VecDeque<String>,
     cursor: Option<usize>,
     draft: String,
+    prefix: String,
 }
 impl History {
+    pub const LIMIT: usize = 200;
     pub fn record(&mut self, input: &str) {
         let input = input.trim();
-        if !input.is_empty() && self.entries.back().is_none_or(|s| s != input) {
-            if self.entries.len() == 100 {
-                self.entries.pop_front();
-            }
-            self.entries.push_back(input.into());
+        if input.is_empty() {
+            self.reset();
+            return;
+        }
+        self.entries.retain(|entry| entry != input);
+        self.entries.push_back(input.into());
+        while self.entries.len() > Self::LIMIT {
+            self.entries.pop_front();
         }
         self.reset();
     }
     pub fn reset(&mut self) {
         self.cursor = None;
         self.draft.clear();
+        self.prefix.clear();
     }
     pub fn previous(&mut self, current: &str) -> String {
         if self.entries.is_empty() {
             return current.into();
         }
-        let i = if let Some(i) = self.cursor {
-            i.saturating_sub(1)
+        let end = if let Some(i) = self.cursor {
+            i
         } else {
             self.draft = current.into();
-            self.entries.len() - 1
+            self.prefix = current.into();
+            self.entries.len()
         };
-        self.cursor = Some(i);
-        self.entries[i].clone()
+        if let Some(i) = (0..end)
+            .rev()
+            .find(|i| self.entries[*i].starts_with(&self.prefix))
+        {
+            self.cursor = Some(i);
+            return self.entries[i].clone();
+        }
+        self.cursor
+            .map(|i| self.entries[i].clone())
+            .unwrap_or_else(|| current.into())
     }
     pub fn next_entry(&mut self) -> String {
-        if let Some(i) = self.cursor {
-            if i + 1 < self.entries.len() {
-                self.cursor = Some(i + 1);
-                return self.entries[i + 1].clone();
-            }
+        let Some(i) = self.cursor else {
+            return self.draft.clone();
+        };
+        if let Some(next) =
+            (i + 1..self.entries.len()).find(|j| self.entries[*j].starts_with(&self.prefix))
+        {
+            self.cursor = Some(next);
+            return self.entries[next].clone();
         }
         self.cursor = None;
         self.draft.clone()
     }
+    pub fn entries(&self) -> impl DoubleEndedIterator<Item = &str> {
+        self.entries.iter().map(String::as_str)
+    }
+    pub fn selected_index(&self) -> Option<usize> {
+        self.cursor
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    pub fn is_browsing(&self) -> bool {
+        self.cursor.is_some()
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.reset();
+    }
+    pub fn remove_current(&mut self) -> bool {
+        let Some(index) = self.cursor.take() else {
+            return false;
+        };
+        self.entries.remove(index);
+        self.draft.clear();
+        self.prefix.clear();
+        true
+    }
+    pub fn from_entries(entries: impl IntoIterator<Item = String>) -> Self {
+        let mut history = Self::default();
+        for entry in entries {
+            history.record(&entry);
+        }
+        history.reset();
+        history
+    }
+    fn owned_entries(&self) -> Vec<String> {
+        self.entries.iter().cloned().collect()
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct HistoryFile {
+    search: Vec<String>,
+    command: Vec<String>,
+}
+
+pub fn history_path(namespace: &str) -> PathBuf {
+    yute_core::config::state_dir().join(format!("history-{namespace}.json"))
+}
+
+pub fn load_histories(namespace: &str, remember_search: bool) -> (History, History) {
+    let data = std::fs::read(history_path(namespace))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HistoryFile>(&bytes).ok())
+        .unwrap_or_default();
+    let search = if remember_search {
+        History::from_entries(data.search)
+    } else {
+        History::default()
+    };
+    (search, History::from_entries(data.command))
+}
+
+pub fn save_histories(
+    namespace: &str,
+    search: &History,
+    command: &History,
+    remember_search: bool,
+) -> std::io::Result<()> {
+    let dir = yute_core::config::state_dir();
+    std::fs::create_dir_all(&dir)?;
+    let target = history_path(namespace);
+    let tmp = dir.join(format!(".history-{namespace}-{}.tmp", std::process::id()));
+    let payload = HistoryFile {
+        search: if remember_search {
+            search.owned_entries()
+        } else {
+            vec![]
+        },
+        command: command.owned_entries(),
+    };
+    let bytes = serde_json::to_vec(&payload).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(tmp, target)
 }

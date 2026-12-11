@@ -810,3 +810,165 @@ fn chapters_keep_renderer_timestamps_and_localized_titles() {
         vec![(0, "परिचय".into()), (20, "Details".into())]
     );
 }
+
+#[test]
+fn metadata_variants_preserve_views_age_live_and_schedule() {
+    use yute_core::backend::parse::parse_card;
+
+    let cases = [
+        serde_json::json!({"videoRenderer":{
+            "videoId":"home1234567","title":{"simpleText":"Home"},
+            "ownerText":{"simpleText":"Channel"},"shortViewCountText":{"simpleText":"31M views"},
+            "accessibility":{"accessibilityData":{"label":"Home, Channel, 31M views, 1 month ago"}}
+        }}),
+        serde_json::json!({"lockupViewModel":{
+            "contentId":"search12345","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata":{"lockupMetadataViewModel":{"title":{"content":"Search"},"metadataRows":[
+                {"metadataParts":[{"text":{"content":"Channel"}}]},
+                {"metadataParts":[{"text":{"content":"657K views"}}]}
+            ]}},
+            "accessibilityText":"Search, Channel, 657K views, 2 days ago"
+        }}),
+        serde_json::json!({"tileRenderer":{
+            "onSelectCommand":{"watchEndpoint":{"videoId":"subs1234567"}},
+            "header":{"tileHeaderRenderer":{"title":{"simpleText":"Subscriptions"}}},
+            "metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Subscriptions"},"userName":{"simpleText":"Channel"},
+                "lines":[{"lineRenderer":{"items":[{"lineItemRenderer":{"text":{"simpleText":"176K views"}}}]}}]}},
+            "accessibilityText":"Subscriptions, Channel, 176K views, 3 weeks ago"
+        }}),
+        serde_json::json!({"videoRenderer":{
+            "videoId":"live1234567","title":{"simpleText":"Live"},"ownerText":{"simpleText":"Channel"},
+            "viewCountText":{"simpleText":"38 watching"},"badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]
+        }}),
+        serde_json::json!({"tileRenderer":{
+            "contentType":"TILE_CONTENT_TYPE_UPCOMING","onSelectCommand":{"watchEndpoint":{"videoId":"prem1234567"}},
+            "header":{"tileHeaderRenderer":{"title":{"simpleText":"Premiere"}}},
+            "metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Premiere"},"userName":{"simpleText":"Channel"},
+                "lines":[{"lineRenderer":{"items":[{"lineItemRenderer":{"text":{"simpleText":"Premieres in 2 hours"}}}]}}]}},
+            "isUpcoming":true
+        }}),
+        serde_json::json!({"playlistPanelVideoRenderer":{
+            "videoId":"play1234567","title":{"simpleText":"Playlist item"},"longBylineText":{"simpleText":"Channel"},
+            "viewCountText":{"simpleText":"471M views"},"publishedTimeText":{"simpleText":"17 years ago"}
+        }}),
+    ];
+
+    let cards = cases.iter().map(parse_card).collect::<Vec<_>>();
+    for card in &cards {
+        assert!(
+            card.is_some(),
+            "sanitised metadata renderer must not be dropped"
+        );
+    }
+    let video = |index: usize| match cards[index].as_ref().unwrap() {
+        Card::Video(video) => video,
+        _ => panic!("video expected"),
+    };
+    assert_eq!(video(0).views.as_deref(), Some("31M views"));
+    assert_eq!(video(0).published.as_deref(), Some("1 month ago"));
+    assert_eq!(video(1).views.as_deref(), Some("657K views"));
+    assert_eq!(video(1).published.as_deref(), Some("2 days ago"));
+    assert_eq!(video(2).views.as_deref(), Some("176K views"));
+    assert_eq!(video(2).published.as_deref(), Some("3 weeks ago"));
+    assert_eq!(video(3).views.as_deref(), Some("38 watching"));
+    assert_eq!(video(3).live, LiveState::Live);
+    assert_eq!(video(4).live, LiveState::Upcoming);
+    assert_eq!(
+        video(4).metadata().scheduled_start,
+        Some("Premieres in 2 hours")
+    );
+    assert_eq!(video(5).views.as_deref(), Some("471M views"));
+    assert_eq!(video(5).published.as_deref(), Some("17 years ago"));
+}
+
+#[test]
+fn recognised_renderer_parse_drops_are_counted_by_reason() {
+    use yute_core::backend::parse::{parse_card, parse_diagnostics};
+    let before = parse_diagnostics();
+    assert!(parse_card(&serde_json::json!({
+        "videoRenderer":{"title":{"simpleText":"Missing identity"}}
+    }))
+    .is_none());
+    let after = parse_diagnostics();
+    let before_video = before.iter().find(|s| s.renderer == "video").unwrap();
+    let after_video = after.iter().find(|s| s.renderer == "video").unwrap();
+    assert!(after_video.missing_identity > before_video.missing_identity);
+}
+
+#[test]
+fn membership_badges_survive_video_lockup_tile_and_playlist_shapes() {
+    use yute_core::backend::models::MembershipState;
+    use yute_core::backend::parse::parse_card;
+    let cases = [
+        serde_json::json!({"videoRenderer":{
+            "videoId":"memberhome1","title":{"simpleText":"Home member"},"ownerText":{"simpleText":"Channel"},
+            "badges":[{"metadataBadgeRenderer":{"label":"Members only","style":"BADGE_STYLE_TYPE_MEMBERS_ONLY"}}]
+        }}),
+        serde_json::json!({"lockupViewModel":{
+            "contentId":"memberchan1","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata":{"lockupMetadataViewModel":{"title":{"content":"Channel member"},"metadataRows":[{"metadataParts":[{"text":{"content":"Channel"}}]}]}},
+            "contentImage":{"thumbnailViewModel":{"overlays":[{"thumbnailBottomOverlayViewModel":{"badges":[{"thumbnailBadgeViewModel":{"text":"Members first"}}]}}]}}
+        }}),
+        serde_json::json!({"tileRenderer":{
+            "onSelectCommand":{"watchEndpoint":{"videoId":"membertile1"}},
+            "header":{"tileHeaderRenderer":{"title":{"simpleText":"Tile member"},"badgeText":{"simpleText":"8:00"}}},
+            "metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Tile member"},"userName":{"simpleText":"Channel"},"lines":[]}},
+            "badge":{"metadataBadgeRenderer":{"label":"Membership early access"}}
+        }}),
+        serde_json::json!({"playlistPanelVideoRenderer":{
+            "videoId":"memberplay1","title":{"simpleText":"Playlist member"},"longBylineText":{"simpleText":"Channel"},
+            "badges":[{"metadataBadgeRenderer":{"label":"Members only"}}]
+        }}),
+    ];
+    let states = cases
+        .iter()
+        .map(
+            |value| match parse_card(value).expect("membership item must not be dropped") {
+                Card::Video(video) => video.membership(),
+                _ => panic!("membership fixture should parse as video"),
+            },
+        )
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        vec![
+            MembershipState::MembersOnly,
+            MembershipState::MembersFirst,
+            MembershipState::MembersFirst,
+            MembershipState::MembersOnly,
+        ]
+    );
+}
+
+#[test]
+fn channel_details_extract_description_count_join_and_notification() {
+    use yute_core::backend::parse::parse_channel_details;
+    let fixture = serde_json::json!({
+        "metadata": {"channelMetadataRenderer": {
+            "description": "Science, engineering and space explained in Hindi."
+        }},
+        "header": {"c4TabbedHeaderRenderer": {
+            "subtitle": {"simpleText": "@science · 391K subscribers · 2.7K videos"},
+            "buttons": [
+                {"buttonRenderer": {
+                    "text": {"simpleText": "Join"},
+                    "navigationEndpoint": {"commandMetadata": {"webCommandMetadata": {"url": "/channel/UCfixture/join"}}}
+                }},
+                {"notificationPreferenceButtonRenderer": {
+                    "currentStateId": "SUBSCRIPTION_NOTIFICATION_STATE_ALL"
+                }}
+            ]
+        }}
+    });
+    let details = parse_channel_details(&fixture);
+    assert!(details.description.contains("space explained"));
+    assert_eq!(details.video_count.as_deref(), Some("2.7K videos"));
+    assert_eq!(
+        details.join_url.as_deref(),
+        Some("https://www.youtube.com/channel/UCfixture/join")
+    );
+    assert_eq!(
+        details.notification_state.as_deref(),
+        Some("SUBSCRIPTION_NOTIFICATION_STATE_ALL")
+    );
+}

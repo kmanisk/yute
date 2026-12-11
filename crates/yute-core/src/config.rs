@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub general: GeneralConfig,
@@ -62,6 +62,11 @@ pub struct UiConfig {
     /// Initial sidebar policy: show, hide, or restore the last explicit user state.
     #[serde(default = "default_sidebar_at_launch")]
     pub sidebar_at_launch: String,
+    /// Subscription channel strip: on, compact, or off.
+    #[serde(default = "default_subscriptions_strip")]
+    pub subscriptions_strip: String,
+    /// Ask before q quits from Home. Other routes keep q unbound by default.
+    pub confirm_quit: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -184,10 +189,21 @@ pub enum ShortsVisibility {
     Show,
     Never,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MembersVisibility {
+    #[default]
+    Show,
+    Dim,
+    Hide,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ContentConfig {
     #[serde(default)]
     pub shorts: ShortsVisibility,
+    #[serde(default)]
+    pub members: MembersVisibility,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -199,6 +215,10 @@ pub struct GridConfig {
     #[serde(default = "default_show_shorts")]
     pub show_shorts: bool,
     pub sidebar_expanded: bool,
+    #[serde(default = "default_grid_density")]
+    pub density: String,
+    #[serde(default = "default_card_avatars")]
+    pub card_avatars: String,
 }
 
 fn default_columns() -> u16 {
@@ -209,6 +229,14 @@ fn default_show_shorts() -> bool {
     true
 }
 
+fn default_grid_density() -> String {
+    "auto".into()
+}
+
+fn default_card_avatars() -> String {
+    "auto".into()
+}
+
 impl Default for GridConfig {
     fn default() -> Self {
         Self {
@@ -216,6 +244,8 @@ impl Default for GridConfig {
             min_card_width: 30,
             show_shorts: true,
             sidebar_expanded: false,
+            density: default_grid_density(),
+            card_avatars: default_card_avatars(),
         }
     }
 }
@@ -227,6 +257,13 @@ pub struct PlaybackConfig {
     pub network_engine: String,
     pub default_quality: String,
     pub preferred_codec: String,
+    /// Prefer the highest available bitrate after resolution and frame rate.
+    pub enhanced_bitrate: bool,
+    pub prefer_original_audio: bool,
+    /// Fetch audio-only representations for ordinary direct MPV playback.
+    pub audio_only: bool,
+    pub remember_channel_speed: bool,
+    pub channel_speeds: std::collections::BTreeMap<String, f64>,
     pub preferred_audio_codec: String,
     pub audio_language: String,
     pub subtitle_language: String,
@@ -266,6 +303,11 @@ impl Default for PlaybackConfig {
             network_engine: auto_mode(),
             default_quality: "best".into(),
             preferred_codec: "auto".into(),
+            enhanced_bitrate: true,
+            prefer_original_audio: true,
+            audio_only: false,
+            remember_channel_speed: true,
+            channel_speeds: Default::default(),
             preferred_audio_codec: "auto".into(),
             audio_language: "auto".into(),
             subtitle_language: "auto".into(),
@@ -294,10 +336,59 @@ impl PlaybackConfig {
         }
     }
 
-    pub fn resolved_ytdl_format(&self) -> String {
-        if self.max_resolution == "manual" {
-            return self.ytdl_format.clone();
+    /// Manual selectors remain untouched. No extra resolver process is needed:
+    /// MPV passes this sort order to its existing yt-dlp hook.
+    pub fn audio_only_enabled(&self) -> bool {
+        self.audio_only && self.network_engine != "proxy" && self.max_resolution != "manual"
+    }
+
+    pub fn enhanced_format_sort(&self) -> Option<&'static str> {
+        (self.enhanced_bitrate
+            && self.max_resolution != "manual"
+            && self.network_engine != "proxy"
+            && !self.audio_only_enabled())
+        .then_some("lang,res,fps,br")
+    }
+
+    /// Unknown or malformed channel IDs are never persisted.
+    pub fn channel_speed(&self, channel: Option<&str>) -> f64 {
+        if !self.remember_channel_speed {
+            return 1.0;
         }
+        channel
+            .and_then(|id| self.channel_speeds.get(id))
+            .copied()
+            .filter(|s| s.is_finite() && (0.25..=4.0).contains(s))
+            .unwrap_or(1.0)
+    }
+
+    pub fn remember_speed(&mut self, channel: Option<&str>, speed: f64) -> bool {
+        let Some(id) = channel.filter(|id| {
+            id.starts_with("UC")
+                && id.len() == 24
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        }) else {
+            return false;
+        };
+        if !self.remember_channel_speed || !speed.is_finite() || !(0.25..=4.0).contains(&speed) {
+            return false;
+        }
+        if speed == 1.0 {
+            return self.channel_speeds.remove(id).is_some();
+        }
+        if self.channel_speeds.get(id) == Some(&speed) {
+            return false;
+        }
+        if !self.channel_speeds.contains_key(id) && self.channel_speeds.len() >= 256 {
+            self.channel_speeds.pop_first();
+        }
+        self.channel_speeds.insert(id.to_owned(), speed);
+        true
+    }
+
+    pub fn resolution_ceiling(&self) -> Option<u32> {
         let maximum = self
             .max_resolution
             .trim_end_matches('p')
@@ -308,21 +399,49 @@ impl PlaybackConfig {
             .trim_end_matches('p')
             .parse::<u32>()
             .ok();
-        let height = match (maximum, requested) {
+        match (maximum, requested) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
-        };
-        let filter = height.map(|h| format!("[height<={h}]")).unwrap_or_default();
+        }
+    }
+
+    pub fn resolved_ytdl_format(&self) -> String {
+        if self.max_resolution == "manual" {
+            return self.ytdl_format.clone();
+        }
+        let filter = self
+            .resolution_ceiling()
+            .map(|h| format!("[height<={h}]"))
+            .unwrap_or_default();
         let audio = match self.preferred_audio_codec.as_str() {
             "opus" => "bestaudio[acodec=opus]/bestaudio",
             "aac" => "bestaudio[acodec^=mp4a]/bestaudio",
             _ => "bestaudio",
         };
+        // Original language takes priority over codec where the extractor
+        // exposes language_preference. Unknown metadata retains normal fallback.
+        let original = if self.prefer_original_audio && self.audio_language == "auto" {
+            let preferred = match self.preferred_audio_codec.as_str() {
+                "opus" => "bestaudio[language_preference>=10][acodec=opus]/",
+                "aac" => "bestaudio[language_preference>=10][acodec^=mp4a]/",
+                _ => "",
+            };
+            format!("{preferred}bestaudio[language_preference>=10]/{audio}")
+        } else {
+            audio.to_owned()
+        };
+        let audio = original.as_str();
+        if self.audio_only_enabled() {
+            return format!("{audio}/best{filter}");
+        }
         let base = if audio == "bestaudio" {
             format!("bestvideo{filter}+bestaudio/best{filter}")
         } else {
             format!("bestvideo{filter}+({audio})/best{filter}")
         };
+        if self.enhanced_format_sort().is_some() {
+            return base;
+        }
         let codec = match self.preferred_codec.as_str() {
             "av1" => Some("av01"),
             "vp9" => Some("vp9"),
@@ -330,8 +449,86 @@ impl PlaybackConfig {
             _ => None,
         };
         codec
-            .map(|codec| format!("bestvideo{filter}[vcodec^={codec}]+bestaudio/{base}"))
+            .map(|codec| format!("bestvideo{filter}[vcodec^={codec}]+({audio})/{base}"))
             .unwrap_or(base)
+    }
+}
+
+#[cfg(test)]
+mod playback_quality_tests {
+    use super::PlaybackConfig;
+
+    #[test]
+    fn enhanced_quality_keeps_ceiling_and_audio_preference() {
+        let mut config = PlaybackConfig {
+            max_resolution: "1080p".into(),
+            default_quality: "1440p".into(),
+            preferred_codec: "av1".into(),
+            preferred_audio_codec: "opus".into(),
+            enhanced_bitrate: false,
+            prefer_original_audio: false,
+            ..Default::default()
+        };
+        assert!(config
+            .resolved_ytdl_format()
+            .contains("[vcodec^=av01]+(bestaudio[acodec=opus]/bestaudio)"));
+        assert_eq!(config.enhanced_format_sort(), None);
+        config.enhanced_bitrate = true;
+        assert_eq!(config.enhanced_format_sort(), Some("lang,res,fps,br"));
+        assert_eq!(
+            config.resolved_ytdl_format(),
+            "bestvideo[height<=1080]+(bestaudio[acodec=opus]/bestaudio)/best[height<=1080]"
+        );
+        config.max_resolution = "manual".into();
+        config.ytdl_format = "137+140".into();
+        assert_eq!(config.enhanced_format_sort(), None);
+        assert_eq!(config.resolved_ytdl_format(), "137+140");
+    }
+
+    #[test]
+    fn old_playback_config_defaults_to_enhanced_bitrate() {
+        let config: PlaybackConfig = toml::from_str("max_resolution = \"720p\"").unwrap();
+        assert!(config.enhanced_bitrate);
+        assert_eq!(config.max_resolution, "720p");
+        assert!(config
+            .resolved_ytdl_format()
+            .contains("language_preference>=10"));
+        let mut config = config;
+        config.network_engine = "proxy".into();
+        assert_eq!(config.enhanced_format_sort(), None);
+    }
+
+    #[test]
+    fn audio_only_preserves_language_and_codec_preferences_and_manual_override() {
+        let mut config = PlaybackConfig {
+            audio_only: true,
+            preferred_audio_codec: "opus".into(),
+            ..Default::default()
+        };
+        assert!(config.audio_only_enabled());
+        let format = config.resolved_ytdl_format();
+        assert!(format.starts_with("bestaudio[language_preference>=10][acodec=opus]"));
+        assert!(!format.contains("bestvideo"));
+        assert_eq!(config.enhanced_format_sort(), None);
+        config.network_engine = "proxy".into();
+        assert!(!config.audio_only_enabled());
+        assert!(config.resolved_ytdl_format().contains("bestvideo"));
+        config.max_resolution = "manual".into();
+        config.ytdl_format = "137+140".into();
+        assert_eq!(config.resolved_ytdl_format(), "137+140");
+    }
+
+    #[test]
+    fn remembered_speed_is_bounded_and_channel_specific() {
+        let mut config = PlaybackConfig::default();
+        let id = "UC1234567890123456789012";
+        assert!(config.remember_speed(Some(id), 1.5));
+        assert_eq!(config.channel_speed(Some(id)), 1.5);
+        assert_eq!(config.channel_speed(None), 1.0);
+        assert!(!config.remember_speed(Some("invalid"), 2.0));
+        assert!(!config.remember_speed(Some(id), f64::NAN));
+        assert!(config.remember_speed(Some(id), 1.0));
+        assert!(config.channel_speeds.is_empty());
     }
 }
 
@@ -378,37 +575,9 @@ impl Default for CacheConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LocalConfig {
     pub dirs: Vec<String>,
-}
-
-impl Default for LocalConfig {
-    fn default() -> Self {
-        Self { dirs: Vec::new() }
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            general: GeneralConfig::default(),
-            backend: BackendConfig::default(),
-            api: ApiConfig::default(),
-            grid: GridConfig::default(),
-            content: ContentConfig::default(),
-            playback: PlaybackConfig::default(),
-            chat: ChatConfig::default(),
-            cache: CacheConfig::default(),
-            thumbnails: ThumbnailConfig::default(),
-            local: LocalConfig::default(),
-            ui: UiConfig::default(),
-            text: TextConfig::default(),
-            search: SearchConfig::default(),
-            downloads: DownloadConfig::default(),
-            keys: KeyConfig::default(),
-        }
-    }
 }
 
 pub fn resolve_path(p: &str) -> PathBuf {
@@ -427,6 +596,16 @@ pub fn config_dir() -> PathBuf {
         PathBuf::from(home).join(".config/yute")
     } else {
         PathBuf::from(".config/yute")
+    }
+}
+
+pub fn state_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME") {
+        PathBuf::from(xdg).join("yute")
+    } else if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home).join(".local/state/yute")
+    } else {
+        PathBuf::from(".local/state/yute")
     }
 }
 
@@ -664,6 +843,10 @@ fn default_scrolloff() -> u16 {
 fn default_sidebar_at_launch() -> String {
     "remember".into()
 }
+
+fn default_subscriptions_strip() -> String {
+    "on".into()
+}
 fn auto_mode() -> String {
     "auto".into()
 }
@@ -724,6 +907,8 @@ impl Default for UiConfig {
             sidebar_channels: false,
             scrolloff: default_scrolloff(),
             sidebar_at_launch: default_sidebar_at_launch(),
+            subscriptions_strip: default_subscriptions_strip(),
+            confirm_quit: true,
         }
     }
 }
@@ -734,12 +919,14 @@ pub struct SearchConfig {
     pub music_bias: String,
     pub music_words: Vec<String>,
     pub mixes: bool,
+    pub remember: bool,
 }
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             music_bias: "auto".into(),
             mixes: false,
+            remember: true,
             music_words: [
                 "song",
                 "songs",

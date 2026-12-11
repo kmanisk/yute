@@ -46,6 +46,42 @@ fn log_ipc_event(msg: &str) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubtitleTrack {
+    pub id: u64,
+    pub language: String,
+    pub title: String,
+    pub selected: bool,
+}
+
+fn subtitle_tracks(data: Option<&Value>) -> Vec<SubtitleTrack> {
+    let Some(tracks) = data.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let label = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect::<String>()
+    };
+    tracks
+        .iter()
+        .filter(|v| v.get("type").and_then(Value::as_str) == Some("sub"))
+        .filter_map(|v| {
+            Some(SubtitleTrack {
+                id: v.get("id")?.as_u64()?,
+                language: label(v, "lang"),
+                title: label(v, "title"),
+                selected: v.get("selected").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .take(64)
+        .collect()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PlaybackStatus {
     pub title: String,
@@ -60,9 +96,15 @@ pub struct PlaybackStatus {
     pub volume: f64,
     pub speed: f64,
     pub chapter: i64,
+    pub chapter_count: Option<u64>,
+    pub dropped_frames: Option<u64>,
+    pub hwdec: Option<String>,
     pub fullscreen: bool,
     pub is_alive: bool,
     pub file_loaded: bool,
+    pub eof_reached: bool,
+    pub loaded_source: Option<String>,
+    pub subtitle_tracks: Vec<SubtitleTrack>,
     pub stall_error: bool,
     pub cache_duration: f64,
     pub cache_speed: Option<f64>,
@@ -70,10 +112,50 @@ pub struct PlaybackStatus {
     pub cache_buffering_state: Option<f64>,
     pub video_codec: Option<String>,
     pub video_height: Option<u32>,
+    /// Current demuxer bitrate in bits per second (not a format's advertised rate).
+    pub video_bitrate: Option<f64>,
+    pub audio_bitrate: Option<f64>,
     pub stream: super::network::StreamSummary,
     pub recovery: super::network::Phase,
     pub proxy_active: bool,
     pub playback_error: Option<String>,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn direct_youtube_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw).ok().is_some_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("www.youtube.com")
+            && url.path() == "/watch"
+            && super::diagnostics::video_id(raw).is_ok()
+    })
+}
+fn stream_expiry(raw: &str) -> Option<u64> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    if url.scheme() != "https" || !(host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
+    {
+        return None;
+    }
+    url.query_pairs()
+        .find(|(k, _)| k == "expire")?
+        .1
+        .parse()
+        .ok()
+}
+fn expiry_error(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("403") || error.contains("410") || error.contains("expired")
+}
+
+fn valid_bitrate(data: Option<&Value>) -> Option<f64> {
+    data.and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 #[allow(dead_code)]
@@ -208,6 +290,13 @@ impl MpvIpc {
                 (18, "video-codec"),
                 (19, "video-params"),
                 (20, "stream-path"),
+                (21, "video-bitrate"),
+                (22, "audio-bitrate"),
+                (23, "frame-drop-count"),
+                (24, "hwdec-current"),
+                (25, "chapters"),
+                (26, "eof-reached"),
+                (27, "track-list"),
             ];
 
             for (id, prop) in observe_props {
@@ -234,6 +323,9 @@ impl MpvIpc {
             let mut recovery = super::network::Recovery::default();
             let mut requested_seek_target: Option<f64> = None;
             let mut proxy_bypassed = false;
+            let mut direct_refresh_attempted = false;
+            let mut loaded_once = false;
+            let mut expires_at = None;
             let recovery_clock = std::time::Instant::now();
 
             loop {
@@ -250,6 +342,30 @@ impl MpvIpc {
                         } else {
                             engine.recovery_mode(prefer_proxy_initial, active_proxy.is_some())
                         };
+                        // Signed CDN URLs can expire during a long pause. Reload
+                        // only after an expired stream actually stalls, and only
+                        // once per explicitly selected media/quality.
+                        if !direct_refresh_attempted && active_proxy.is_none()
+                            && status.file_loaded && !status.paused
+                            && (status.paused_for_cache || status.seeking || status.core_idle)
+                            && expires_at.is_some_and(|expiry| expiry <= unix_now())
+                        {
+                            if let Some((url,format)) = &current_media {
+                                if direct_youtube_url(url) {
+                                    let target = requested_seek_target.unwrap_or(status.time_pos).max(0.0);
+                                    direct_refresh_attempted = true;
+                                    pause_after_load = status.paused;
+                                    status.file_loaded = false;
+                                    recovery.phase = super::network::Phase::Refreshing;
+                                    status.recovery = recovery.phase;
+                                    let command = direct_load(url,format.as_deref().unwrap_or(&selector),target,pause_after_load);
+                                    let _ = writer.write_all(format!("{command}\n").as_bytes()).await;
+                                    let _ = writer.flush().await;
+                                    let _ = tx_status.send(status.clone()).await;
+                                    continue;
+                                }
+                            }
+                        }
                         if recovery.observe(recovery_clock.elapsed(),&status,network,recovery_engine) {
                           if let Some((url,format))=&current_media {
                             if let Ok(id)=super::diagnostics::video_id(url) {
@@ -288,7 +404,7 @@ impl MpvIpc {
                                 status.stall_error = false;
                                 recovery=super::network::Recovery::default();
                                 status.paused=pause_after_load;
-                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
+                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
                                 current_media = Some((url.clone(), None));
                                 requested_seek_target=None;
                                 log_ipc_event("Command: loadfile replace (source redacted)");
@@ -304,7 +420,7 @@ impl MpvIpc {
                                 status.stall_error = false;
                                 recovery=super::network::Recovery::default();
                                 status.paused=pause_after_load;
-                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
+                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
                                 current_media = Some((url.clone(), None));
                                 requested_seek_target=Some(start.max(0.0));
                                 log_ipc_event("Command: loadfile replace at requested position (source redacted)");
@@ -319,7 +435,7 @@ impl MpvIpc {
                                 status.time_pos = start;
                                 recovery=super::network::Recovery::default();
                                 status.paused=pause_after_load;
-                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
+                                status.cache_speed=None;status.cache_time=None;status.cache_buffering_state=None;status.video_codec=None;status.video_height=None;status.video_bitrate=None;status.audio_bitrate=None;status.chapter_count=None;status.chapter = -1;status.dropped_frames=None;status.hwdec=None;status.stream=Default::default();status.recovery=super::network::Phase::Direct;
                                 current_media = Some((url.clone(), Some(format.clone())));
                                 requested_seek_target=Some(start.max(0.0));
                                 json!({"command":["loadfile",url,"replace",-1,{"start":start.to_string(),"ytdl-format":format,"pause":if paused {"yes"} else {"no"}}],"request_id":1})
@@ -346,7 +462,9 @@ impl MpvIpc {
                             IpcCommand::Stop => json!({ "command": ["stop"] }),
                         };
                         if is_load {
+                          status.eof_reached=false;status.loaded_source=None;status.subtitle_tracks.clear();
                           active_proxy=None;status.proxy_active=false;proxy_bypassed=false;
+                          direct_refresh_attempted=false;loaded_once=false;expires_at=None;
                           if engine==super::network::Engine::Proxy
                             || (engine==super::network::Engine::Auto && prefer_proxy_initial) {
                             if let Some((url,format))=&current_media {
@@ -375,7 +493,7 @@ impl MpvIpc {
                             }
                           }
                         }
-                        if matches!(cmd_json["command"][0].as_str(),Some("stop")){active_proxy=None;status.proxy_active=false;}
+                        if matches!(cmd_json["command"][0].as_str(),Some("stop")){active_proxy=None;status.proxy_active=false;current_media=None;expires_at=None;loaded_once=false;status.eof_reached=false;status.loaded_source=None;status.subtitle_tracks.clear();}
                         if writer.write_all(format!("{cmd_json}\n").as_bytes()).await.is_err()
                             || writer.flush().await.is_err() {
                             status.playback_error = Some("MPV IPC command write failed".into());
@@ -400,6 +518,13 @@ impl MpvIpc {
                                                 status.playback_error = None;
                                                 log_ipc_event("Event: file-loaded");
                                                 status.file_loaded = true;
+                                                status.eof_reached = false;
+                                                status.loaded_source = current_media.as_ref().map(|(url,_)|url.clone());
+                                                loaded_once = true;
+                                                if active_proxy.is_none() && recovery.phase == super::network::Phase::Refreshing {
+                                                    recovery = super::network::Recovery::default();
+                                                    status.recovery = recovery.phase;
+                                                }
                                                 status.stall_error = false;
                                                                                 let unpause = json!({ "command": ["set_property", "pause", pause_after_load] });
                                                 let _ = writer.write_all(format!("{unpause}\n").as_bytes()).await;
@@ -418,17 +543,27 @@ impl MpvIpc {
                                                         "percent-pos" => status.percent_pos = data.and_then(|d| d.as_f64()).unwrap_or(status.percent_pos),
                                                         "core-idle" => status.core_idle = data.and_then(|d| d.as_bool()).unwrap_or(false),
                                                         "idle-active" => status.idle_active = data.and_then(|d| d.as_bool()).unwrap_or(false),
+                                                        "eof-reached" => status.eof_reached = status.file_loaded && data.and_then(Value::as_bool).unwrap_or(false),
+                                                        "track-list" => status.subtitle_tracks = subtitle_tracks(data),
                                                         "volume" => status.volume = data.and_then(|d| d.as_f64()).unwrap_or(status.volume),
                                                         "speed" => status.speed = data.and_then(|d| d.as_f64()).unwrap_or(status.speed),
-                                                        "chapter" => status.chapter = data.and_then(|d| d.as_i64()).unwrap_or(status.chapter),
+                                                        "chapter" => status.chapter = data.and_then(Value::as_i64).unwrap_or(-1),
+                                                        "chapters" => status.chapter_count = data.and_then(Value::as_u64),
+                                                        "frame-drop-count" => status.dropped_frames = data.and_then(Value::as_u64),
+                                                        "hwdec-current" => status.hwdec = data.and_then(Value::as_str).map(|s| s.chars().filter(|c| !c.is_control()).take(32).collect()),
                                                         "media-title" => status.title = data.and_then(|d| d.as_str()).unwrap_or("").to_string(),
                                                         "fullscreen" => status.fullscreen = data.and_then(|d| d.as_bool()).unwrap_or(status.fullscreen),
                                                         "cache-speed"=>status.cache_speed=data.and_then(Value::as_f64),
                                                         "demuxer-cache-time"=>status.cache_time=data.and_then(Value::as_f64),
                                                         "cache-buffering-state"=>status.cache_buffering_state=data.and_then(Value::as_f64),
                                                         "video-codec"=>status.video_codec=data.and_then(Value::as_str).map(|s|s.chars().filter(|c|!c.is_control()).take(40).collect()),
+                                                        "video-bitrate"=>status.video_bitrate=valid_bitrate(data),
+                                                        "audio-bitrate"=>status.audio_bitrate=valid_bitrate(data),
                                                         "video-params"=>status.video_height=data.and_then(|d|d.get("h")).and_then(Value::as_u64).and_then(|n|u32::try_from(n).ok()),
-                                                        "stream-path"=>status.stream=data.and_then(Value::as_str).map(super::network::StreamSummary::from_url).unwrap_or_default(),
+                                                        "stream-path"=>{
+                                                            expires_at=data.and_then(Value::as_str).and_then(stream_expiry);
+                                                            status.stream=data.and_then(Value::as_str).map(super::network::StreamSummary::from_url).unwrap_or_default();
+                                                        },
                                                         "demuxer-cache-duration" => status.cache_duration = data.and_then(|d| d.as_f64()).unwrap_or(0.0),
                                                         _ => {}
                                                     }
@@ -461,13 +596,33 @@ impl MpvIpc {
                                                         continue;
                                                     }
                                                 }
+                                                if failed && active_proxy.is_none() && !direct_refresh_attempted {
+                                                    if let Some((url,format)) = &current_media {
+                                                        let error = val.get("file_error").and_then(Value::as_str).unwrap_or("");
+                                                        if direct_youtube_url(url) && (loaded_once || expiry_error(error)) {
+                                                            let target = requested_seek_target.unwrap_or(status.time_pos).max(0.0);
+                                                            direct_refresh_attempted = true;
+                                                            pause_after_load = status.paused;
+                                                            status.file_loaded = false;
+                                                            status.playback_error = None;
+                                                            recovery.phase = super::network::Phase::Refreshing;
+                                                            status.recovery = recovery.phase;
+                                                            let command = direct_load(url,format.as_deref().unwrap_or(&selector),target,pause_after_load);
+                                                            let _ = writer.write_all(format!("{command}\n").as_bytes()).await;
+                                                            let _ = writer.flush().await;
+                                                            let _ = tx_status.send(status.clone()).await;
+                                                            continue;
+                                                        }
+                                                    }
+                                                }
                                                 if failed {
                                                     let error = val.get("file_error").and_then(Value::as_str).unwrap_or("stream resolution or media loading failed");
                                                     status.playback_error = Some(format!("MPV could not load media: {error}"));
                                                 }
                                                 log_ipc_event("Event: end-file");
+                                                status.eof_reached = status.file_loaded && val.get("reason").and_then(Value::as_str) == Some("eof");
                                                 status.file_loaded = false;
-                                                if status.playback_error.is_none(){status.time_pos=0.;status.paused=true;}
+                                                if status.playback_error.is_none(){status.paused=true;}
                                                 let _ = tx_status.send(status.clone()).await;
                                             }
                                             _ => {}
@@ -515,4 +670,47 @@ fn proxy_load(session: &super::proxy::Session, start: f64, paused: bool) -> serd
 
 fn direct_load(url: &str, format: &str, start: f64, paused: bool) -> serde_json::Value {
     json!({"command":["loadfile",url,"replace",-1,{"start":start.to_string(),"ytdl-format":format,"pause":if paused{"yes"}else{"no"}}],"request_id":1})
+}
+
+#[cfg(test)]
+mod bitrate_tests {
+    use super::*;
+    #[test]
+    fn subtitle_tracks_are_bounded_and_typed() {
+        let data = json!([{"type":"audio","id":1},{"type":"sub","id":2,"lang":"hi","title":"Hindi\u{0000}","selected":true},{"type":"sub","id":"invalid"}]);
+        let tracks = subtitle_tracks(Some(&data));
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, 2);
+        assert_eq!(tracks[0].title, "Hindi");
+        assert!(tracks[0].selected);
+    }
+
+    #[test]
+    fn expiration_is_limited_to_youtube_media() {
+        assert!(direct_youtube_url(
+            "https://www.youtube.com/watch?v=VOLKJJvfAbg"
+        ));
+        assert!(!direct_youtube_url(
+            "https://example.org/watch?v=VOLKJJvfAbg"
+        ));
+        assert_eq!(
+            stream_expiry("https://r1.googlevideo.com/videoplayback?expire=123&sig=secret"),
+            Some(123)
+        );
+        assert_eq!(
+            stream_expiry("https://evilgooglevideo.com/?expire=123"),
+            None
+        );
+        assert!(expiry_error("HTTP 403 Forbidden"));
+        assert!(!expiry_error("unsupported codec"));
+    }
+
+    #[test]
+    fn bitrate_requires_positive_numeric_sample() {
+        assert_eq!(valid_bitrate(Some(&json!(4800000))), Some(4800000.0));
+        for value in [Value::Null, json!(0), json!(-1), json!("240000")] {
+            assert_eq!(valid_bitrate(Some(&value)), None);
+        }
+        assert_eq!(valid_bitrate(None), None);
+    }
 }

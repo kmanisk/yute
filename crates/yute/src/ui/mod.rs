@@ -108,9 +108,22 @@ impl ShellLayout {
             u16::from(has_tabs),
         );
         let pane = Rect::new(content_x, body.y, width, body.height);
-        // Keep card borders inside the content frame; the grid reserves its own
-        // scrollbar column so neither can overwrite a card edge.
-        let content = pane::Pane::new("", false).inner(pane);
+        // Feed grids keep the frame border plus exactly one horizontal padding
+        // cell, but no extra vertical padding. This leaves enough height for
+        // three YouTube-density rows at common laptop terminal sizes.
+        let content = if matches!(
+            app.screen,
+            Screen::Watch | Screen::Settings | Screen::Accounts | Screen::Help
+        ) {
+            pane::Pane::new("", false).inner(pane)
+        } else {
+            Rect::new(
+                pane.x.saturating_add(2),
+                pane.y.saturating_add(1),
+                pane.width.saturating_sub(4),
+                pane.height.saturating_sub(2),
+            )
+        };
         let title = Rect::new(content.x, content.y, content.width, 0);
         Self {
             filterbar,
@@ -150,23 +163,14 @@ pub fn prepare_viewport(app: &mut App, size: Rect) {
     area.height = area.height.saturating_sub(strip);
     let header = match app.screen {
         Screen::PlaylistView => 1,
-        Screen::ChannelView => match &app.detail_route {
-            Some(crate::app::DetailRoute::Channel(route)) => {
-                if route.tabs.is_empty() {
-                    1
-                } else {
-                    2
-                }
-            }
-            _ => 0,
-        },
+        Screen::ChannelView => channel::header_height(app, area.width),
         _ => 0,
     };
     area.y += header.min(area.height);
     area.height = area.height.saturating_sub(header);
-    let geometry = grid::GridGeometry::new(area, &app.config.grid, app.cell_w_px, app.cell_h_px);
+    let geometry = grid::GridGeometry::for_app(area, app);
     if app.current_view_mode() == ViewMode::List
-        || area.width < 72
+        || area.width < 40
         || geometry.card_height > area.height
     {
         list::prepare_viewport(app, area);
@@ -193,6 +197,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         size,
     );
     app.terminal_height = size.height;
+    // A geometrically hidden sidebar must never retain keyboard focus.
+    if size.width < 72 && app.focus == Focus::Sidebar {
+        app.focus = Focus::Content;
+    }
+    app.sidebar_index = app
+        .sidebar_index
+        .min(sidebar::row_count(app).saturating_sub(1));
     prepare_viewport(app, size);
     app.thumbs.begin_frame();
     app.overlay_area = overlay_rect(app, size);
@@ -267,7 +278,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         | Screen::Queue
         | Screen::Search
         | Screen::PlaylistView => {
-            if app.current_view_mode() == ViewMode::List || inner_content.width < 72 {
+            if app.current_view_mode() == ViewMode::List || inner_content.width < 40 {
                 list::render_list(f, app, inner_content);
             } else {
                 grid::render_grid(f, app, inner_content);
@@ -284,8 +295,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             watch::render_watch(f, app, inner_content);
         }
         Screen::Help => {
-            grid::render_grid(f, app, inner_content);
-            help::render_help(f, app, size);
+            let body = Rect::new(
+                size.x,
+                size.y.saturating_add(1),
+                size.width,
+                size.height.saturating_sub(2),
+            );
+            help::render_help(f, app, body);
         }
     }
 
@@ -298,7 +314,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     statusbar::render_statusbar(f, app, status_area);
 
     // Render command line popup if focused
-    if app.which_key || app.focus == Focus::CommandLine || app.command_help.is_some() {
+    if app.which_key
+        || matches!(app.focus, Focus::CommandLine | Focus::SearchInput)
+        || app.command_help.is_some()
+    {
         cmdline::render_cmdline(f, app);
     }
 
@@ -321,12 +340,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         Vec::new()
     };
-    let geometry = grid::GridGeometry::new(
-        shell.content,
-        &app.config.grid,
-        app.cell_w_px,
-        app.cell_h_px,
-    );
+    let geometry = grid::GridGeometry::for_app(shell.content, app);
     app.thumbs.finish_frame(
         preloads,
         columns,
@@ -334,90 +348,180 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         geometry.thumbnail_height as u32 * app.cell_h_px as u32,
     );
 
+    if app.members_modal.is_some() {
+        render_members_modal(f, app, size);
+    }
     // Render quit confirmation modal
     if app.confirming_quit || app.confirming_logout {
         render_quit_confirmation(f, app, size);
     }
 }
 
-fn render_quit_confirmation(f: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    use ratatui::layout::{Alignment, Constraint, Direction, Layout};
+fn members_modal_rect(area: Rect) -> Rect {
+    let width = area.width.saturating_sub(4).min(64);
+    let height = area.height.saturating_sub(2).min(7);
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+fn render_members_modal(f: &mut Frame, app: &App, area: Rect) {
+    use ratatui::layout::Alignment;
     use ratatui::style::{Modifier, Style};
     use ratatui::text::{Line, Span};
-    use ratatui::widgets::{Block, Borders, Paragraph};
-
-    let dialog_w = 44.min(area.width.saturating_sub(4));
-    let dialog_h = 7.min(area.height.saturating_sub(2));
-
-    let vert = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length((area.height.saturating_sub(dialog_h)) / 2),
-            Constraint::Length(dialog_h),
-            Constraint::Min(0),
-        ])
-        .split(area);
-
-    let horiz = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length((area.width.saturating_sub(dialog_w)) / 2),
-            Constraint::Length(dialog_w),
-            Constraint::Min(0),
-        ])
-        .split(vert[1]);
-
-    let card_area = horiz[1];
-    f.render_widget(ratatui::widgets::Clear, card_area);
-
+    use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+    let Some(modal) = &app.members_modal else {
+        return;
+    };
+    let rect = members_modal_rect(area);
+    f.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Plain)
+        .border_style(app.theme.style("badge_members"))
+        .title(" Members-only video ")
+        .style(Style::default().bg(app.theme.surface));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let channel = if modal.video.channel.trim().is_empty() {
+        "this channel"
+    } else {
+        modal.video.channel.trim()
+    };
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                crate::ui::icons::Icon::Member.label(app.config.icons(), "Members-only video"),
+                app.theme
+                    .style("badge_members")
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!(" — join {channel} on YouTube to watch")),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("o", app.theme.style("accent").add_modifier(Modifier::BOLD)),
+            Span::raw(" open in browser · "),
+            Span::styled("Esc", app.theme.style("accent")),
+            Span::raw(" close"),
+        ]),
+    ];
+    f.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+        inner,
+    );
+}
+
+fn quit_modal_rect(app: &App, area: Rect) -> Rect {
+    let warning_rows = u16::from(app.player.is_alive()) + u16::from(app.download_active);
+    let width = 54.min(area.width.saturating_sub(4));
+    let height = (7 + warning_rows).min(area.height.saturating_sub(2));
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+fn logout_modal_rect(area: Rect) -> Rect {
+    let width = 44.min(area.width.saturating_sub(4));
+    let height = 7.min(area.height.saturating_sub(2));
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+fn render_quit_confirmation(f: &mut Frame, app: &App, area: Rect) {
+    use ratatui::layout::Alignment;
+    use ratatui::style::{Modifier, Style};
+    use ratatui::text::{Line, Span};
+    use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+
+    let rect = if app.confirming_logout {
+        logout_modal_rect(area)
+    } else {
+        quit_modal_rect(app, area)
+    };
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
         .border_style(app.theme.style("accent"))
         .title(if app.confirming_logout {
             " Sign out "
         } else {
-            " Quit yute "
+            " Quit yute? "
         })
         .style(Style::default().bg(app.theme.surface));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
 
-    let inner = block.inner(card_area);
-    f.render_widget(block, card_area);
-
-    let lines = vec![
+    let mut lines = vec![
         Line::from(""),
         Line::from(vec![Span::styled(
             "Are you sure you want to quit?",
             app.theme.style("text").add_modifier(Modifier::BOLD),
         )]),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                "[y] Yes",
-                app.theme.style("accent").add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("        "),
-            Span::styled("[n] No", app.theme.style("text_dim")),
-        ]),
     ];
-
-    let p = Paragraph::new(lines)
-        .alignment(Alignment::Center)
-        .style(Style::default().bg(app.theme.surface));
-    f.render_widget(p, inner);
+    if app.player.is_alive() {
+        lines.push(Line::from(Span::styled(
+            if app.config.general.stop_mpv_on_quit {
+                "Playback is active · quitting stops MPV."
+            } else {
+                "Playback is active · MPV will keep running."
+            },
+            app.theme.style("text_dim"),
+        )));
+    }
+    if !app.confirming_logout && app.download_active {
+        lines.push(Line::from(Span::styled(
+            "A download is active · quitting cancels it.",
+            app.theme.style("text_dim"),
+        )));
+    }
+    lines.push(Line::from(""));
+    let yes = if app.confirming_logout || app.quit_confirm_yes {
+        app.theme.style("selection").add_modifier(Modifier::BOLD)
+    } else {
+        app.theme.style("text_dim")
+    };
+    let no = if app.confirming_logout || app.quit_confirm_yes {
+        app.theme.style("text_dim")
+    } else {
+        app.theme.style("selection").add_modifier(Modifier::BOLD)
+    };
+    lines.push(Line::from(vec![
+        Span::styled("[y] Yes", yes),
+        Span::raw("        "),
+        Span::styled("[n] No", no),
+    ]));
+    f.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .style(Style::default().bg(app.theme.surface)),
+        inner,
+    );
 }
 
 pub fn overlay_rect(app: &App, size: Rect) -> Option<Rect> {
+    if app.members_modal.is_some() {
+        return Some(members_modal_rect(size));
+    }
     if app.search_modal.is_some() {
         return Some(search_filters::rect(size));
     }
-    if app.confirming_quit || app.confirming_logout {
-        return Some(Rect::new(
-            size.x + (size.width - size.width.saturating_sub(4).min(44)) / 2,
-            size.y + (size.height - size.height.saturating_sub(2).min(7)) / 2,
-            size.width.saturating_sub(4).min(44),
-            size.height.saturating_sub(2).min(7),
-        ));
+    if app.confirming_quit {
+        return Some(quit_modal_rect(app, size));
+    }
+    if app.confirming_logout {
+        return Some(logout_modal_rect(size));
     }
     if app.screen == Screen::Help {
         return Some(size);

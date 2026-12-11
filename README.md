@@ -27,14 +27,16 @@ Yute keeps discovery, navigation, account views and queue management inside the 
 
 ## Highlights
 
-- **Keyboard first** — Vim-style movement, `g` navigation, `/` search and a `:` command line.
+- **Keyboard first** — Vim-style movement, `g` navigation, `/` search, registry-driven contextual Help and a `:` command line.
+- **YouTube-density feeds** — responsive 16:9 grids, compact metadata, channel avatars and three-row laptop layouts without partial cards.
+- **Membership-aware browsing** — typed Members-only / Members-first state, semantic badges, filtering and a pre-play access modal.
 - **Real YouTube browsing** — Home, Subscriptions, Search, History, Watch Later, Liked videos, playlists and channels where the active session exposes them.
 - **Entity-aware routing** — videos, Shorts and playable live streams go to MPV; channels and playlists open inside Yute.
 - **Terminal graphics** — confirmed-protocol Kitty, iTerm2 and Sixel thumbnails with Unicode halfblock fallback.
 - **Terminal-native themes** — semantic styles, a palette-following `terminal` default, light/dark auto selection, and live config/theme reload.
 - **External MPV** — playback stays in a real media player while Yute remains responsive and browsable.
 - **Account-aware feeds** — Anonymous, saved TV OAuth identities and explicit re-login states are isolated cleanly.
-- **Command mode** — completion and history expose power-user actions without filling the UI with permanent chrome.
+- **Command mode** — completion plus 200-entry per-account persistent command/search history expose power-user actions without permanent chrome.
 - **No daemon, webview or Electron** — an event-driven terminal client with near-zero idle redraw overhead.
 
 ## Screenshots
@@ -160,7 +162,8 @@ Normal mode is the default.
 | `o` | Open selected entity in the browser |
 | `v` | Toggle grid/list view live |
 | `zz` | Center the selected row |
-| `?` | Contextual help |
+| `?` | Contextual Help: Context / All keys / Commands / Search |
+| `q` on Home | Quit confirmation, with **No** selected by default |
 | `Esc` / `Shift-H` | Previous route / route history back |
 | `:q` / `:quit` / `Ctrl-c` | Quit; asks for confirmation while playback or a download is active |
 
@@ -171,6 +174,14 @@ video / Short / live  ──▶ MPV
 channel               ──▶ Channel view
 playlist              ──▶ Playlist view
 ```
+
+### Dense grids, membership and input history
+
+`[grid].density = "auto"` selects Dense on very short terminals and Compact on normal laptop/fullscreen heights. Cards keep complete rows only: there is a one-row vertical gap, two-cell horizontal gap, 16:9 thumbnail geometry, and views/age are preserved before channel text when width is tight. `[grid].card_avatars = "auto|on|off"` controls the small channel avatar on wide video cards.
+
+Members-only and Members-first/early-access badges are parsed as typed content state. `[content].members = "show|dim|hide"` controls visibility and `:filter members` selects membership cards. Known Members-only videos open an access modal instead of starting MPV; see [`docs/members.md`](docs/members.md).
+
+Search and command input each keep up to 200 deduplicated entries per account under `$XDG_STATE_HOME/yute` (default `~/.local/state/yute`). Up/Down and Ctrl-p/Ctrl-n perform prefix-aware history navigation; Down beyond the newest match restores the draft. Search history can be disabled with `[search].remember = false`; `:history clear search|command|all` clears persisted history.
 
 ## Watch dashboard
 
@@ -246,7 +257,7 @@ Press `:` from Normal mode.
 :q
 ```
 
-Commands support completion and history. See [`docs/commands.md`](docs/commands.md) for the full reference.
+Commands support completion and persistent prefix-aware history. The command reference is generated from the same registry used by parsing/completion; the keyboard reference is generated from the registry used by Help and the action bar. See [`docs/commands.md`](docs/commands.md) and [`docs/keys.md`](docs/keys.md).
 `:set` also exposes the main UI/playback preferences directly: icons, columns, card width, cache horizon, codec/hwdec, languages, autoplay/history sync, thumbnail cache/prefetch, sidebar/action-bar behavior and configurable keys.
 
 Use `:play-select` or Shift-Enter → Play / quality to choose real available
@@ -258,15 +269,30 @@ For large seek/scrub jumps, Yute uses keyframe-oriented IPC seeks and watches MP
 stock OSC can create a seek storm when its draggable seekbar is scrubbed, and direct
 MPV transport can still wedge on an isolated DASH seek even with the safe seekbar.
 With **MPV seekbar** off (the default), Yute uses MPV's upstream `slimbottombar`.
-The playback network engine defaults to `auto`: normal YouTube VODs start on
-Yute's loopback finite-range transport immediately, while live/upcoming and Local
-media stay on direct MPV. If yt-dlp prefers a manifest-only VOD representation,
-Yute selects a finite HTTP representation at the same requested resolution (and
-prefers the same codec) before proxying it. If the range transport still cannot
-load a VOD, Auto retries that media once through direct MPV rather than leaving a
-0:00 failed player. This follows the same useful separation seen in SmartTube
-between buffer policy and network data source instead of trying to fix a slow
-source with more RAM. On `g1qNCcxFWRo` with a 60-second target, direct MPV again
+The playback network engine defaults to `auto`, which uses direct MPV stream
+pairing. Finite-range transport remains an explicit experimental option.
+Enhanced bitrate is enabled by default for direct MPV; it prefers higher
+exposed bitrate within the selected resolution and frame rate, without another
+resolver or decoder. Watch shows live video/audio bitrate, hardware decoding
+and dropped frames when available. Original audio is preferred when identified.
+Use `:audio-only on` for subsequent audio-only playback without video decoding;
+`:audio-only off` restores video. `:repeat on` repeats the selected video and
+`:ab-loop 1:20 2:30` repeats a section; `:ab-loop off` clears the range.
+Loops are delegated to MPV and reset on another video. Video downloads are
+independent of the playback-only audio preference.
+Local resume points and queues persist per account with bounded state.
+Use `:queue shuffle`, `:queue repeat on`, `:subtitles list`,
+`:subtitles <track-id>`, `:sleep 30` or `:sleep off`.
+Sponsor skipping is session opt-in via `:sponsorblock on`; it does not run
+third-party requests by default. `yute --private` launches an isolated temporary
+guest profile without normal saved accounts or history. See
+[configuration](docs/configuration.md) for privacy limitations.
+Use `:speed 1.5` for local per-channel speed, `:chapter next` / `:chapter prev`
+or `:chapter 3` to seek chapters, and `:dearrow` for on-demand community
+branding (optional third-party request). Expired direct playback gets one
+bounded fresh resolution at the requested position. This follows the useful separation
+seen in SmartTube between buffer policy and network data source.
+In an earlier transport comparison on `g1qNCcxFWRo` with a 60-second target, direct MPV
 stalled at 20%; its median reported cache speed was about 0.12 MB/s versus about
 2.3 MB/s through the finite-range path. See
 [`docs/playback-network.md`](docs/playback-network.md) for the sanitized
@@ -321,6 +347,8 @@ theme_light = "gruvbox-light"
 action_bar = "auto"      # auto | off
 sidebar_channels = false
 sidebar_at_launch = "remember" # show | hide | remember
+subscriptions_strip = "on" # on | compact | off
+confirm_quit = true       # plain q on Home asks before exiting
 scrolloff = 3             # Vim-style context rows
 
 [keys]
@@ -328,7 +356,7 @@ sidebar = "space e"
 sidebar_alt = "alt-e"
 copy_url = "yy"
 center = "zz"
-quit = ""                # normal q is intentionally unbound by default
+quit = ""                # optional explicit quit key outside Home; Home q uses confirm_quit
 
 [text]
 emoji = "auto"           # auto | keep | strip
@@ -336,11 +364,17 @@ scripts = "auto"         # auto | native | transliterate
 
 [content]
 shorts = "never"         # never | hide | show
+members = "show"         # show | dim | hide
 
 [grid]
 columns = 0               # automatic; fixed 1–8 also supported
+density = "auto"         # auto | comfortable | compact | dense
+card_avatars = "auto"    # auto | on | off
 min_card_width = 30
 sidebar_expanded = false
+
+[search]
+remember = true           # per-account search history in XDG state
 
 [playback]
 max_resolution = "1080p" # 480p | 720p | 1080p | 1440p | 2160p | best
@@ -415,6 +449,7 @@ ContentItem ──▶ Action ──▶ Router / Player
 
 - [Architecture](docs/architecture.md)
 - [Commands](docs/commands.md)
+- [Keyboard reference](docs/keys.md)
 - [Credential storage](docs/credentials.md)
 - [MPV tuning](docs/mpv-tuning.md)
 - [Playback network and seek recovery](docs/playback-network.md)

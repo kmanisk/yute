@@ -336,16 +336,129 @@ pub fn start(
     // SAFETY: OwnedFd keeps this descriptor open and stable until AsyncFd drops.
     let fd = unsafe { tokio::io::unix::AsyncFd::register(fd) }?;
     let (out, rx) = channel(64);
-    let mut resize = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
+    let resize = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
     tokio::spawn(async move {
-        let mut decoder = Decoder::default();
-        loop {
-            tokio::select! {
-             ready=fd.readable()=>{let Ok(mut ready)=ready else{break;};let mut bytes=[0;4096];let read=ready.try_io(|inner|{let n=unsafe{libc::read(inner.get_ref().as_raw_fd(),bytes.as_mut_ptr().cast(),bytes.len())};if n<0{Err(std::io::Error::last_os_error())}else{Ok(n as usize)}});if let Ok(Ok(n))=read{if n==0{break;}let previous=decoder.report.clone();for event in decoder.feed(&bytes[..n]){if out.send(Ok(event)).await.is_err(){return;}}if decoder.report!=previous{let _=tx.send(crate::events::AppEvent::TerminalReport(decoder.report.clone())).await;}}},
-             _=resize.recv()=>{if let Ok((w,h))=crossterm::terminal::size(){let _=out.send(Ok(Event::Resize(w,h))).await;}},
-             _=tokio::time::sleep(std::time::Duration::from_millis(80)),if decoder.pending()=>{if let Some(event)=decoder.escape(){let _=out.send(Ok(event)).await;}else{decoder.buffer.clear();}},
-            }
+        if let Err(error) = read_events(fd, resize, &out, &tx).await {
+            let _ = out.send(Err(error)).await;
         }
     });
     Ok(rx)
+}
+
+async fn read_events(
+    fd: tokio::io::unix::AsyncFd<OwnedFd>,
+    mut resize: tokio::signal::unix::Signal,
+    out: &Sender<std::io::Result<Event>>,
+    tx: &Sender<crate::events::AppEvent>,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let mut decoder = Decoder::default();
+    let mut bytes = [0; 4096];
+    loop {
+        tokio::select! {
+            _ = out.closed() => return Ok(()),
+            ready = fd.readable() => {
+                let mut ready = ready?;
+                let count = match ready.try_io(|inner| {
+                    // SAFETY: the owned descriptor and writable buffer remain valid for read.
+                    let n = unsafe {
+                        libc::read(inner.get_ref().as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len())
+                    };
+                    if n < 0 { Err(Error::last_os_error()) } else { Ok(n as usize) }
+                }) {
+                    Ok(Ok(count)) => count,
+                    Ok(Err(error)) if error.kind() == ErrorKind::Interrupted => continue,
+                    Ok(Err(error)) => return Err(error),
+                    Err(_) => continue,
+                };
+                if count == 0 {
+                    return Err(Error::new(ErrorKind::UnexpectedEof, "terminal input reached EOF"));
+                }
+                let previous = decoder.report.clone();
+                for event in decoder.feed(&bytes[..count]) {
+                    if out.send(Ok(event)).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                if decoder.report != previous {
+                    tokio::select! {
+                        _ = out.closed() => return Ok(()),
+                        result = tx.send(crate::events::AppEvent::TerminalReport(decoder.report.clone())) => {
+                            if result.is_err() { return Ok(()); }
+                        }
+                    }
+                }
+            }
+            signal = resize.recv() => {
+                if signal.is_none() {
+                    return Err(Error::new(ErrorKind::BrokenPipe, "terminal resize listener closed"));
+                }
+                if let Ok((w, h)) = crossterm::terminal::size() {
+                    if out.send(Ok(Event::Resize(w, h))).await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(80)), if decoder.pending() => {
+                if let Some(event) = decoder.escape() {
+                    if out.send(Ok(event)).await.is_err() {
+                        return Ok(());
+                    }
+                } else {
+                    decoder.buffer.clear();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use std::{io::Write, os::unix::net::UnixStream, time::Duration};
+
+    fn fixture() -> (tokio::io::unix::AsyncFd<OwnedFd>, UnixStream) {
+        let (input, writer) = UnixStream::pair().unwrap();
+        input.set_nonblocking(true).unwrap();
+        // SAFETY: OwnedFd owns the nonblocking socket for the entire registration.
+        let fd = unsafe { tokio::io::unix::AsyncFd::register(input.into()) }.unwrap();
+        (fd, writer)
+    }
+
+    #[tokio::test]
+    async fn queued_key_is_delivered_before_eof() {
+        let (fd, mut writer) = fixture();
+        writer.write_all(b"a").unwrap();
+        drop(writer);
+        let (out, mut rx) = channel(4);
+        let (tx, _reports) = channel(4);
+        let resize =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).unwrap();
+        let result =
+            tokio::time::timeout(Duration::from_secs(1), read_events(fd, resize, &out, &tx))
+                .await
+                .unwrap();
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        assert_eq!(
+            rx.recv().await.unwrap().unwrap(),
+            Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::empty()))
+        );
+    }
+
+    #[tokio::test]
+    async fn reader_stops_when_receiver_closes_without_input() {
+        let (fd, _writer) = fixture();
+        let (out, rx) = channel(4);
+        let (tx, _reports) = channel(4);
+        let resize =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).unwrap();
+        drop(rx);
+        tokio::time::timeout(Duration::from_secs(1), read_events(fd, resize, &out, &tx))
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

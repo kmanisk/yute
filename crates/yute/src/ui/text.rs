@@ -104,6 +104,20 @@ pub fn fill_title_rect(f: &mut ratatui::Frame, area: ratatui::layout::Rect, styl
     f.buffer_mut().set_style(area, style);
     TITLE_RECTS.with(|r| r.borrow_mut().push(area));
 }
+fn mark_forced_trailing(buffer: &mut ratatui::buffer::Buffer, x: u16, y: u16, width: u16) {
+    use ratatui::buffer::CellDiffOption;
+    for dx in 1..width {
+        let tx = x.saturating_add(dx);
+        if tx < buffer.area.right() {
+            // The lead ForcedWidth cell prevents these cells from being emitted
+            // in this frame. AlwaysUpdate is retained in the previous buffer so
+            // a later narrow/blank replacement differs and Ratatui emits an
+            // explicit clear for every trailing terminal column.
+            buffer[(tx, y)].set_diff_option(CellDiffOption::AlwaysUpdate);
+        }
+    }
+}
+
 /// Paint the entire title background separately from cluster placement.
 pub fn title(
     f: &mut ratatui::Frame,
@@ -119,12 +133,14 @@ pub fn title(
             if x + w > area.right() {
                 break;
             }
-            f.buffer_mut()[(x, area.y + row as u16)]
+            let y = area.y + row as u16;
+            f.buffer_mut()[(x, y)]
                 .set_symbol(g)
                 .set_style(style)
                 .set_diff_option(ratatui::buffer::CellDiffOption::ForcedWidth(
                     std::num::NonZeroU16::new(w).unwrap(),
                 ));
+            mark_forced_trailing(f.buffer_mut(), x, y, w);
             x += w;
         }
     }
@@ -134,34 +150,15 @@ pub fn title(
 /// clusters use raw anchors; ordinary text remains normal Ratatui diff output.
 pub fn position_risky(buffer: &mut ratatui::buffer::Buffer) {
     use ratatui::buffer::CellDiffOption;
-    TITLE_RECTS.with(|r| {
-        for area in r.borrow_mut().drain(..) {
-            for y in area.top()..area.bottom() {
-                let cell = &mut buffer[(area.x, y)];
-                let w = cell.cell_width().max(1);
-                let payload = format!(
-                    "\x1b[{};{}H{}\x1b[{};{}H{}\x1b[{};{}H",
-                    y + 1,
-                    area.x + 1,
-                    " ".repeat(area.width as usize),
-                    y + 1,
-                    area.x + 1,
-                    cell.symbol(),
-                    y + 1,
-                    area.x + w + 1
-                );
-                cell.set_symbol(&payload)
-                    .set_diff_option(CellDiffOption::ForcedWidth(
-                        std::num::NonZeroU16::new(w).unwrap(),
-                    ));
-            }
-        }
-    });
+    // Title backgrounds are already represented in Ratatui's buffer. Do not
+    // inject a raw whole-row clear here: that can erase unchanged cells outside
+    // a newly opened overlay, and Ratatui will legitimately skip repainting
+    // those unchanged cells. Risky clusters below are anchored individually.
+    TITLE_RECTS.with(|r| r.borrow_mut().clear());
     let right = buffer.area.right();
     for y in buffer.area.top()..buffer.area.bottom() {
         for x in buffer.area.left()..buffer.area.right() {
-            let cell = &mut buffer[(x, y)];
-            let s = cell.symbol();
+            let s = buffer[(x, y)].symbol().to_string();
             if s.contains('\x1b')
                 || !s.chars().any(|c| {
                     matches!(script(c), "hi" | "ta" | "bn" | "th" | "ar" | "he" | "emoji")
@@ -170,12 +167,14 @@ pub fn position_risky(buffer: &mut ratatui::buffer::Buffer) {
             {
                 continue;
             }
-            let w = cell.cell_width().max(1).min(right - x);
+            let w = buffer[(x, y)].cell_width().max(1).min(right - x);
             let symbol = format!("\x1b7\x1b[{};{}H{s}\x1b8\x1b[{w}C", y + 1, x + 1);
-            cell.set_symbol(&symbol)
+            buffer[(x, y)]
+                .set_symbol(&symbol)
                 .set_diff_option(CellDiffOption::ForcedWidth(
                     std::num::NonZeroU16::new(w).unwrap(),
                 ));
+            mark_forced_trailing(buffer, x, y, w);
         }
     }
 }
@@ -354,6 +353,17 @@ pub fn compact_views(input: &str) -> String {
         .strip_suffix(" views")
         .or_else(|| input.strip_suffix(" view"))
         .unwrap_or(input);
+    // TV search uses localized English magnitudes rather than raw counts.
+    for (word, suffix) in [(" thousand", "K"), (" million", "M"), (" billion", "B")] {
+        if let Some(value) = number.strip_suffix(word) {
+            if value
+                .parse::<f64>()
+                .is_ok_and(|n| n.is_finite() && n >= 0.0)
+            {
+                return format!("{value}{suffix} views");
+            }
+        }
+    }
     if !number.chars().all(|c| c.is_ascii_digit() || c == ',') {
         return input.to_string();
     }
@@ -386,125 +396,57 @@ pub fn format_meta_line(
     } else {
         channel.trim()
     };
-
-    let v_mark = if verified { " [v]" } else { "" };
+    let verified_mark = if verified { " [v]" } else { "" };
     let compact = views.map(compact_views);
-    let views_str = compact
+    let views = compact
         .as_deref()
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty());
-    let pub_str = published
-        .map(|p| p.trim())
-        .filter(|p| !p.is_empty() && !p.chars().all(|c| matches!(c, '•' | '·' | ' ' | '|')));
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let published = published.map(str::trim).filter(|value| {
+        !value.is_empty() && !value.chars().all(|c| matches!(c, '•' | '·' | ' ' | '|'))
+    });
 
-    // Priority:
-    // 1. All fields if fit
-    // 2. Truncate channel with ellipsis (if channel can have >= 6 chars)
-    // 3. Drop published (age)
-    // 4. Drop views
-    // 5. Truncate channel only
-
-    let build_spans = |chan: &str, has_views: bool, has_pub: bool| -> Vec<Span<'static>> {
-        let mut spans = Vec::new();
-        if !chan.is_empty() {
-            spans.push(Span::styled(format!("{chan}{v_mark}"), secondary_style));
-        }
-        if has_views {
-            if let Some(vw) = views_str {
-                if !spans.is_empty() {
-                    spans.push(Span::styled(" · ", secondary_style));
-                }
-                spans.push(Span::styled(vw.to_string(), secondary_style));
-            }
-        }
-        if has_pub {
-            if let Some(pb) = pub_str {
-                if !spans.is_empty() {
-                    spans.push(Span::styled(" · ", secondary_style));
-                }
-                spans.push(Span::styled(pb.to_string(), secondary_style));
-            }
-        }
-        spans
+    let metadata = [views, published]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let channel_label = if clean_channel.is_empty() {
+        String::new()
+    } else {
+        format!("{clean_channel}{verified_mark}")
     };
 
-    let calc_width = |chan: &str, has_views: bool, has_pub: bool| -> usize {
-        let mut w = 0;
-        if !chan.is_empty() {
-            w += chan.width() + v_mark.width();
-        }
-        if has_views {
-            if let Some(vw) = views_str {
-                if w > 0 {
-                    w += 3;
-                } // " · "
-                w += vw.width();
+    // Views and publication age are authoritative card metadata. Never discard
+    // either merely to preserve the channel label: truncate the channel first,
+    // then remove it entirely if necessary. Only when the metadata itself is
+    // wider than the row do we truncate the complete metadata string.
+    let text = if metadata.is_empty() {
+        truncate_str(&channel_label, max_width)
+    } else if channel_label.is_empty() {
+        truncate_str(&metadata, max_width)
+    } else {
+        let separator_width = 3usize;
+        let needed = channel_label.width() + separator_width + metadata.width();
+        if needed <= max_width {
+            format!("{channel_label} · {metadata}")
+        } else {
+            let channel_budget =
+                max_width.saturating_sub(metadata.width().saturating_add(separator_width));
+            if channel_budget >= 2 {
+                let short_channel = truncate_str(&channel_label, channel_budget);
+                format!("{short_channel} · {metadata}")
+            } else {
+                truncate_str(&metadata, max_width)
             }
         }
-        if has_pub {
-            if let Some(pb) = pub_str {
-                if w > 0 {
-                    w += 3;
-                } // " · "
-                w += pb.width();
-            }
-        }
-        w
     };
 
-    // Try full line with views & published
-    let full_w = calc_width(clean_channel, views_str.is_some(), pub_str.is_some());
-    if full_w <= max_width {
-        return build_spans(clean_channel, views_str.is_some(), pub_str.is_some());
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Span::styled(text, secondary_style)]
     }
-
-    // Try truncating channel while keeping views & published (only if views or pub exist)
-    if (views_str.is_some() || pub_str.is_some()) && !clean_channel.is_empty() {
-        let fixed_views_pub = calc_width("", views_str.is_some(), pub_str.is_some());
-        let avail_for_chan = max_width.saturating_sub(fixed_views_pub + 3 + v_mark.width());
-        if avail_for_chan >= 6 {
-            let truncated_chan = truncate_str(clean_channel, avail_for_chan);
-            return build_spans(&truncated_chan, views_str.is_some(), pub_str.is_some());
-        }
-    }
-
-    // Drop published (age), keep views
-    if views_str.is_some() {
-        let w_views = calc_width(clean_channel, true, false);
-        if w_views <= max_width {
-            return build_spans(clean_channel, true, false);
-        }
-        let fixed_views = calc_width("", true, false);
-        let avail_chan = max_width.saturating_sub(fixed_views + 3 + v_mark.width());
-        if avail_chan >= 6 && !clean_channel.is_empty() {
-            let truncated_chan = truncate_str(clean_channel, avail_chan);
-            return build_spans(&truncated_chan, true, false);
-        }
-    }
-
-    // Drop views, keep only channel
-    if !clean_channel.is_empty() {
-        let chan_w = clean_channel.width() + v_mark.width();
-        if chan_w <= max_width {
-            return build_spans(clean_channel, false, false);
-        }
-        let avail_chan = max_width.saturating_sub(v_mark.width());
-        let truncated_chan = truncate_str(clean_channel, avail_chan);
-        return build_spans(&truncated_chan, false, false);
-    }
-
-    // If channel was empty (e.g. Shorts), show views · age or views alone
-    if views_str.is_some() && pub_str.is_some() {
-        let w = calc_width("", true, true);
-        if w <= max_width {
-            return build_spans("", true, true);
-        }
-    }
-    if views_str.is_some() {
-        return build_spans("", true, false);
-    }
-
-    Vec::new()
 }
 
 pub fn truncate_str(s: &str, max_width: usize) -> String {
@@ -548,6 +490,9 @@ mod count_tests {
             ("1,200,000 views", "1.2M views"),
             ("378 views", "378 views"),
             ("3.5M views", "3.5M views"),
+            ("131 thousand views", "131K views"),
+            ("2.3 million views", "2.3M views"),
+            ("1 billion views", "1B views"),
             ("No views", "No views"),
         ] {
             assert_eq!(super::compact_views(input), expected);
@@ -671,5 +616,19 @@ mod terminal_tests {
         position_risky(&mut b);
         assert!(b[(1, 0)].symbol().contains("\x1b[1;2H"));
         assert_eq!(b[(19, 0)].symbol(), "│");
+    }
+    #[test]
+    fn forced_width_trailing_cells_are_marked_for_future_clear() {
+        use ratatui::buffer::CellDiffOption;
+        let mut b = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 8, 1));
+        let mut frame_like = b.clone();
+        frame_like[(1, 0)]
+            .set_symbol("ज्ञा")
+            .set_diff_option(CellDiffOption::ForcedWidth(
+                std::num::NonZeroU16::new(2).unwrap(),
+            ));
+        mark_forced_trailing(&mut frame_like, 1, 0, 2);
+        assert_eq!(frame_like[(2, 0)].diff_option, CellDiffOption::AlwaysUpdate);
+        b[(2, 0)].set_symbol(" ");
     }
 }

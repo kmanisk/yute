@@ -77,7 +77,7 @@ async fn delayed_ipc_startup_preserves_queued_load_and_observes_before_loading()
         let (stream, _) = listener.accept().await.unwrap();
         let (reader, mut writer) = stream.into_split();
         let mut lines = BufReader::new(reader).lines();
-        for _ in 0..20 {
+        for _ in 0..27 {
             let request: Value =
                 serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             assert_eq!(request["command"][0], "observe_property");
@@ -89,7 +89,7 @@ async fn delayed_ipc_startup_preserves_queued_load_and_observes_before_loading()
             json!(["loadfile", "selected-video", "replace", -1, {"start":"0"}])
         );
         writer
-            .write_all(b"{\"event\":\"file-loaded\"}\n")
+            .write_all(b"{\"event\":\"file-loaded\"}\n{\"event\":\"property-change\",\"name\":\"video-bitrate\",\"data\":4200000}\n{\"event\":\"property-change\",\"name\":\"audio-bitrate\",\"data\":192000}\n")
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -98,7 +98,9 @@ async fn delayed_ipc_startup_preserves_queued_load_and_observes_before_loading()
     let ipc = MpvIpc::start(path, tx, Arc::new(AtomicBool::new(true))).unwrap();
     ipc.send(IpcCommand::LoadFile("selected-video".into()))
         .unwrap();
-    status_matching(&mut rx, |s| s.file_loaded).await;
+    let status = status_matching(&mut rx, |s| s.file_loaded && s.audio_bitrate.is_some()).await;
+    assert_eq!(status.video_bitrate, Some(4200000.0));
+    assert_eq!(status.audio_bitrate, Some(192000.0));
     server.await.unwrap();
 }
 
@@ -214,6 +216,8 @@ impl NativePlayer {
             diagnostic: true,
             network_engine: super::network::Engine::Auto,
             prefer_proxy_initial: false,
+            enhanced_sort: None,
+            audio_only: false,
         };
         // Use exactly the production child-to-IPC handoff, with null outputs
         // and a generated local WAV rather than user config or credentials.
@@ -440,7 +444,7 @@ async fn quality_reload_keeps_position_and_pause_and_sets_file_quality() {
         let (stream, _) = listener.accept().await.unwrap();
         let (reader, mut writer) = stream.into_split();
         let mut lines = BufReader::new(reader).lines();
-        for _ in 0..20 {
+        for _ in 0..27 {
             lines.next_line().await.unwrap().unwrap();
         }
         let request: Value =
@@ -533,38 +537,9 @@ async fn native_quality_reload_and_cache_properties() {
 }
 
 #[test]
-fn auto_prefers_proxy_only_for_finite_youtube_vod() {
-    use crate::backend::models::LiveState;
-    let mut video: VideoCard = serde_json::from_value(json!({
-        "id":"abcdefghijk","title":"vod","channel":"test","verified":false,
-        "thumb_url":"","live":"None","badges":[]
-    }))
-    .unwrap();
-    assert!(super::prefer_proxy_for_video(
-        super::network::Engine::Auto,
-        &video,
-        false
-    ));
-    assert!(!super::prefer_proxy_for_video(
-        super::network::Engine::Mpv,
-        &video,
-        false
-    ));
-    assert!(!super::prefer_proxy_for_video(
-        super::network::Engine::Auto,
-        &video,
-        true
-    ));
-    video.live = LiveState::Live;
-    assert!(!super::prefer_proxy_for_video(
-        super::network::Engine::Auto,
-        &video,
-        false
-    ));
-    video.live = LiveState::Upcoming;
-    assert!(!super::prefer_proxy_for_video(
-        super::network::Engine::Auto,
-        &video,
-        false
-    ));
+fn automatic_transport_keeps_stream_pairing_in_direct_mpv() {
+    use super::network::Engine;
+    assert_eq!(super::effective_engine(Engine::Auto), Engine::Mpv);
+    assert_eq!(super::effective_engine(Engine::Mpv), Engine::Mpv);
+    assert_eq!(super::effective_engine(Engine::Proxy), Engine::Proxy);
 }

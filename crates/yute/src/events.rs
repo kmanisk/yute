@@ -30,6 +30,11 @@ pub enum AppEvent {
         String,
         anyhow::Result<crate::backend::models::ChannelPage>,
     ),
+    ChannelDetailsLoaded(
+        u64,
+        String,
+        anyhow::Result<crate::backend::models::ChannelDetails>,
+    ),
     WatchDataLoaded(String, anyhow::Result<WatchData>),
     WatchChannelLoaded(String, Option<crate::backend::models::ChannelCard>),
     SuggestionsLoaded(anyhow::Result<Vec<String>>),
@@ -54,6 +59,16 @@ pub enum AppEvent {
         anyhow::Result<crate::backend::models::CommentsBatch>,
     ),
     StatusMessage(String),
+    SponsorSegments(
+        u64,
+        String,
+        anyhow::Result<Vec<yute_core::backend::sponsorblock::SponsorSegment>>,
+    ),
+    BrandingLoaded(
+        u64,
+        String,
+        anyhow::Result<yute_core::media::dearrow::Branding>,
+    ),
     MenuFormats(
         u64,
         bool,

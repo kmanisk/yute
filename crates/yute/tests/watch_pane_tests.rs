@@ -137,3 +137,133 @@ fn appearance_settings_put_sidebar_startup_next_to_sidebar_control() {
     assert!(indices.len() >= 2);
     assert_eq!(&indices[..2], &[14, 42]);
 }
+
+#[test]
+fn channel_header_collapses_and_renders_shared_pane_at_target_sizes() {
+    use ratatui::{backend::TestBackend, Terminal};
+    use yute::app::{ChannelState, DetailRoute, Focus, Screen};
+    use yute::backend::models::{
+        Card, ChannelCard, ChannelDetails, ChannelLink, Chip, LiveState, VideoCard,
+    };
+    use yute::ui;
+
+    fn text(terminal: &Terminal<TestBackend>) -> String {
+        let area = terminal.backend().buffer().area;
+        (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    for (width, height) in [(80, 24), (135, 32), (200, 50)] {
+        let mut app = app();
+        app.screen = Screen::ChannelView;
+        app.focus = Focus::Chips;
+        app.items = vec![Card::Video(VideoCard {
+            id: "video000001".into(),
+            title: "Space Radiation Explained in HINDI".into(),
+            channel: "Science to Technology".into(),
+            channel_id: Some("UCfixture".into()),
+            verified: false,
+            duration: Some("8:00".into()),
+            views: Some("4.4M views".into()),
+            published: Some("1 month ago".into()),
+            thumb_url: String::new(),
+            progress_pct: None,
+            live: LiveState::None,
+            badges: vec![],
+            resume_time_sec: None,
+        })];
+        app.chips = vec![
+            Chip {
+                title: "All".into(),
+                token: None,
+                active: true,
+            },
+            Chip {
+                title: "Members only".into(),
+                token: Some("members".into()),
+                active: false,
+            },
+            Chip {
+                title: "Public".into(),
+                token: Some("public".into()),
+                active: false,
+            },
+        ];
+        app.detail_route = Some(DetailRoute::Channel(Box::new(ChannelState {
+            channel: ChannelCard {
+                id: "UCfixture".into(),
+                title: "Science to Technology".into(),
+                handle: Some("@science".into()),
+                subscribers: Some("391K subscribers".into()),
+                avatar_url: None,
+                verified: true,
+            },
+            tabs: vec![
+                ChannelLink {
+                    title: "Home".into(),
+                    params: Some("home".into()),
+                    selected: false,
+                },
+                ChannelLink {
+                    title: "Videos".into(),
+                    params: Some("videos".into()),
+                    selected: true,
+                },
+                ChannelLink {
+                    title: "Shorts".into(),
+                    params: Some("shorts".into()),
+                    selected: false,
+                },
+                ChannelLink {
+                    title: "Live".into(),
+                    params: Some("live".into()),
+                    selected: false,
+                },
+                ChannelLink {
+                    title: "Playlists".into(),
+                    params: Some("playlists".into()),
+                    selected: false,
+                },
+                ChannelLink {
+                    title: "Posts".into(),
+                    params: Some("posts".into()),
+                    selected: false,
+                },
+            ],
+            active: 1,
+            subscribed: Some(true),
+            details: Some(ChannelDetails {
+                description:
+                    "Science, engineering and space explained in Hindi for curious people.".into(),
+                video_count: Some("2.7K videos".into()),
+                join_url: Some("https://www.youtube.com/channel/UCfixture/join".into()),
+                notification_state: Some("ALL".into()),
+            }),
+            description_expanded: false,
+            pages: Default::default(),
+        })));
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let output = text(&terminal);
+        assert!(output.contains("Science to Technology"));
+        assert!(output.contains("391K subscribers"));
+        assert!(output.contains("Videos"));
+        assert!(output.contains("Members only"));
+        if width >= 100 {
+            assert!(output.contains("2.7K videos"));
+            assert!(output.contains("Join"));
+            assert!(output.contains("space explained"));
+        } else {
+            assert!(
+                !output.contains("space explained"),
+                "narrow header collapses description"
+            );
+        }
+    }
+}

@@ -22,6 +22,7 @@ pub enum Icon {
     Channel,
     Browser,
     Copy,
+    Member,
 }
 impl Icon {
     pub fn glyph(self, mode: &str) -> &'static str {
@@ -56,6 +57,7 @@ impl Icon {
                 Self::Browser => "\u{f03cc}",       // md-open_in_new
                 Self::Copy => "\u{f018f}",          // md-content_copy
                 Self::Download => "\u{f01da}",      // md-download
+                Self::Member => "★",
             },
             "unicode" => match self {
                 Self::Home => "⌂",
@@ -77,6 +79,7 @@ impl Icon {
                 Self::Browser => "↗",
                 Self::Copy => "⧉",
                 Self::Download => "↓",
+                Self::Member => "★",
             },
             _ => match self {
                 Self::Home => "H",
@@ -98,6 +101,7 @@ impl Icon {
                 Self::Browser => "O",
                 Self::Copy => "Y",
                 Self::Download => "v",
+                Self::Member => "*",
             },
         }
     }

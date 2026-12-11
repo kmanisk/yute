@@ -13,6 +13,15 @@ use models::{
     ChannelTab, ChatBatch, CommentItem, CommentsBatch, FeedPage, SearchFilters, WatchData,
 };
 
+#[derive(Debug)]
+pub struct MembersOnlyVideo;
+impl std::fmt::Display for MembersOnlyVideo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Members-only video")
+    }
+}
+impl std::error::Error for MembersOnlyVideo {}
+
 #[async_trait]
 pub trait Backend: Send + Sync {
     fn is_anonymous(&self) -> bool {
@@ -76,6 +85,9 @@ pub trait Backend: Send + Sync {
         _params: Option<&str>,
     ) -> anyhow::Result<models::ChannelPage> {
         anyhow::bail!("Channel details are unavailable from this backend")
+    }
+    async fn channel_details(&self, _id: &str) -> anyhow::Result<models::ChannelDetails> {
+        anyhow::bail!("Channel header details are unavailable from this backend")
     }
 
     async fn live_chat(&self, token: &str) -> anyhow::Result<ChatBatch>;
@@ -368,6 +380,7 @@ impl Backend for BackendChain {
             match b.watch(video_id).await {
                 Ok(res) => return Ok(res),
                 Err(e) if e.is::<crate::accounts::AccountCancelled>() => return Err(e),
+                Err(e) if e.is::<MembersOnlyVideo>() => return Err(e),
                 Err(e) => last_err = e,
             }
         }
@@ -395,6 +408,18 @@ impl Backend for BackendChain {
         for backend in &self.backends {
             match backend.channel_page(id, params).await {
                 Ok(page) => return Ok(page),
+                Err(e) if e.is::<crate::accounts::AccountCancelled>() => return Err(e),
+                Err(e) => error = e,
+            }
+        }
+        Err(error)
+    }
+
+    async fn channel_details(&self, id: &str) -> anyhow::Result<models::ChannelDetails> {
+        let mut error = anyhow::anyhow!("No channel header backend configured");
+        for backend in &self.backends {
+            match backend.channel_details(id).await {
+                Ok(details) => return Ok(details),
                 Err(e) if e.is::<crate::accounts::AccountCancelled>() => return Err(e),
                 Err(e) => error = e,
             }

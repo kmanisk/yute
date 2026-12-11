@@ -140,11 +140,19 @@ pub async fn ensure_fresh(
     client: &reqwest::Client,
     force: bool,
 ) -> Result<()> {
-    let (lock, original) = {
+    let (lock, original, cancelled) = {
         let a = auth.lock().unwrap();
-        (a.refresh_lock.clone(), a.access_token.clone())
+        (
+            a.refresh_lock.clone(),
+            a.access_token.clone(),
+            a.cancelled.clone(),
+        )
     };
-    let _guard = lock.lock().await;
+    let _guard = tokio::select! {
+        biased;
+        _ = cancelled.cancelled() => return Err(crate::accounts::AccountCancelled.into()),
+        guard = lock.lock() => guard,
+    };
     let mut context = auth.lock().unwrap().clone();
     if context.needs_login {
         return Err(NeedsLogin.into());
@@ -158,9 +166,19 @@ pub async fn ensure_fresh(
     if !force && context.token_expires_at.is_some_and(|exp| exp > now() + 60) {
         return Ok(());
     }
-    let result = context.refresh_access_token(client).await;
+    let result = tokio::select! {
+        biased;
+        _ = cancelled.cancelled() => return Err(crate::accounts::AccountCancelled.into()),
+        result = context.refresh_access_token(client) => result,
+    };
     {
         let mut active = auth.lock().unwrap();
+        if cancelled.is_cancelled()
+            || active.account_id != context.account_id
+            || !Arc::ptr_eq(&active.refresh_lock, &lock)
+        {
+            return Err(crate::accounts::AccountCancelled.into());
+        }
         active.access_token = context.access_token.clone();
         active.refresh_token = context.refresh_token.clone();
         active.token_expires_at = context.token_expires_at;
@@ -173,6 +191,25 @@ pub async fn ensure_fresh(
 }
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn cancelled_refresh_does_not_wait_for_lock_or_contact_server() {
+        use super::*;
+        let context = AuthContext::default();
+        let lock = context.refresh_lock.clone();
+        let _guard = lock.lock().await;
+        context.cancelled.cancel();
+        let auth = Arc::new(Mutex::new(context));
+        let result = tokio::time::timeout(
+            Duration::from_millis(100),
+            ensure_fresh(&auth, &crate::http::client(), true),
+        )
+        .await
+        .unwrap();
+        assert!(result
+            .unwrap_err()
+            .is::<crate::accounts::AccountCancelled>());
+    }
+
     #[test]
     fn polling_errors_are_classified_without_server_descriptions() {
         use super::*;

@@ -2,7 +2,7 @@ use crate::ui::text::DisplayWidth;
 use crate::{app::App, backend::models::Card};
 use ratatui::{layout::Rect, widgets::Paragraph, Frame};
 pub fn render(f: &mut Frame, app: &App, area: Rect) {
-    if area.is_empty() {
+    if area.is_empty() || app.screen == crate::app::Screen::Help {
         return;
     }
     if area.width < 60 {

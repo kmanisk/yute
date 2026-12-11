@@ -10,7 +10,26 @@ use ratatui::{
 };
 
 fn section(f: &mut Frame, app: &App, area: Rect, title: &str, active: bool) -> Rect {
-    super::pane::Pane::new(title, active).render(f, area, &app.theme)
+    if area.is_empty() {
+        return area;
+    }
+    let title = super::text::truncate_str(title, area.width.saturating_sub(4) as usize);
+    let style = if active {
+        app.theme
+            .style("border_focused")
+            .add_modifier(Modifier::BOLD)
+    } else {
+        app.theme.style("border")
+    };
+    // The shell already frames Watch. Use one divider per section rather
+    // than nesting a separate four-sided box around every piece of metadata.
+    let block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(style)
+        .title(format!(" {}{title} ", if active { "> " } else { "" }));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    inner
 }
 #[derive(Clone, Copy, Debug)]
 pub struct WatchLayout {
@@ -43,38 +62,36 @@ impl WatchLayout {
             body.height,
         );
         let right = Rect::new(body.right().saturating_sub(rw), body.y, rw, body.height);
-        let compose_h = if left.height >= 12 { 3 } else { 0 };
+        let compose_h = if left.height >= 12 { 2 } else { 0 };
         let compose = Rect::new(
             left.x,
             left.bottom().saturating_sub(compose_h),
             left.width,
             compose_h,
         );
-        let video_h = 7.min(left.height.saturating_sub(compose_h));
+        let video_h = 5.min(left.height.saturating_sub(compose_h));
         let video = Rect::new(left.x, left.y, left.width, video_h);
-        let play_y = (video.bottom() + 1).min(compose.y);
+        let play_y = video.bottom().min(compose.y);
         let playback = Rect::new(
             left.x,
             play_y,
             left.width,
-            4.min(compose.y.saturating_sub(play_y)),
+            3.min(compose.y.saturating_sub(play_y)),
         );
-        let remaining_y = (playback.bottom() + 1).min(compose.y);
+        let remaining_y = playback.bottom().min(compose.y);
         let remaining = compose.y.saturating_sub(remaining_y);
         let desc_h = if expanded {
             remaining
         } else {
-            (remaining / 3).max(4).min(remaining)
+            (remaining / 3).clamp(2, 5).min(remaining)
         };
         let description = Rect::new(left.x, remaining_y, left.width, desc_h);
-        let comment_y = (description.bottom() + u16::from(desc_h > 0)).min(compose.y);
+        let comment_y = description.bottom().min(compose.y);
         let comments = Rect::new(
             left.x,
             comment_y,
             left.width,
-            compose
-                .y
-                .saturating_sub(comment_y + u16::from(compose_h > 0)),
+            compose.y.saturating_sub(comment_y),
         );
         Self {
             header,
@@ -92,7 +109,8 @@ pub fn render_watch(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let wide = area.width >= 116;
-    let layout = WatchLayout::new(area, wide, app.description_expanded);
+    let expanded = app.description_expanded && app.watch_pane == WatchPane::Description;
+    let layout = WatchLayout::new(area, wide, expanded);
     let state = &app.player.status;
     let mode = if state.playback_error.is_some() {
         "Playback error"
@@ -118,8 +136,32 @@ pub fn render_watch(f: &mut Frame, app: &mut App, area: Rect) {
         (_, Some(c)) => format!(" · {c}"),
         _ => String::new(),
     };
+    let video_rate = state
+        .video_bitrate
+        .map(|rate| format!(" · V {:.1} Mb/s", rate / 1_000_000.0))
+        .unwrap_or_default();
+    let audio_rate = state
+        .audio_bitrate
+        .map(|rate| format!(" · A {:.0} kb/s", rate / 1000.0))
+        .unwrap_or_default();
+    let hardware = state
+        .hwdec
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s == "no" {
+                " · SW decode".into()
+            } else {
+                format!(" · HW {s}")
+            }
+        })
+        .unwrap_or_default();
+    let drops = state
+        .dropped_frames
+        .map(|n| format!(" · dropped {n}"))
+        .unwrap_or_default();
     let info = format!(
-        "{mode}{format} · {:.1}× · cache {:.0} s · engine {}",
+        "{mode}{format}{hardware}{drops}{video_rate}{audio_rate} · {:.2}× · cache {:.0} s · engine {}",
         if state.speed > 0. { state.speed } else { 1. },
         state.cache_duration,
         if state.proxy_active { "proxy" } else { "mpv" }
@@ -136,7 +178,7 @@ pub fn render_watch(f: &mut Frame, app: &mut App, area: Rect) {
         render_heading(f, app, layout.video);
         render_playback(f, app, layout.playback);
         render_description(f, app, layout.description);
-        if !app.description_expanded {
+        if !expanded {
             render_comments(f, app, layout.comments);
         }
         render_compose(f, app, layout.compose);
@@ -173,14 +215,18 @@ pub fn render_watch(f: &mut Frame, app: &mut App, area: Rect) {
         );
         match app.watch_pane {
             WatchPane::Video => {
-                let h = 7.min(body.height);
+                let h = 5.min(body.height);
                 render_heading(f, app, Rect::new(body.x, body.y, body.width, h));
-                let y = (body.y + h + 1).min(body.bottom());
-                render_playback(f, app, Rect::new(body.x, y, body.width, body.bottom() - y));
+                let y = (body.y + h).min(body.bottom());
+                render_playback(
+                    f,
+                    app,
+                    Rect::new(body.x, y, body.width, 3.min(body.bottom() - y)),
+                );
             }
             WatchPane::Description => render_description(f, app, body),
             WatchPane::Comments => {
-                let h = 3.min(body.height);
+                let h = 2.min(body.height);
                 render_comments(
                     f,
                     app,
@@ -239,7 +285,7 @@ fn render_heading(f: &mut Frame, app: &mut App, area: Rect) {
         let w = inner.right() - x;
         let subscribed = app.watch_data.as_ref().and_then(|w| w.is_subscribed) == Some(true);
         let channel_line = format!(
-            "{name}{} · {} · {}",
+            "{name}{}{} · {}",
             if video.as_ref().is_some_and(|v| v.verified) {
                 " [v]"
             } else {
@@ -248,7 +294,9 @@ fn render_heading(f: &mut Frame, app: &mut App, area: Rect) {
             channel
                 .as_ref()
                 .and_then(|c| c.subscribers.as_deref())
-                .unwrap_or(""),
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(" · {s}"))
+                .unwrap_or_default(),
             if subscribed {
                 "Subscribed"
             } else {
@@ -378,7 +426,7 @@ fn render_playback(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 fn render_compose(f: &mut Frame, app: &App, area: Rect) {
-    if area.height < 3 {
+    if area.height < 2 {
         return;
     }
     let count = app.comment_input.chars().count();
@@ -481,15 +529,20 @@ fn render_description(f: &mut Frame, app: &App, area: Rect) {
             "Chapters",
             app.theme.style("text").add_modifier(Modifier::BOLD),
         )));
+        let current = watch
+            .chapters
+            .iter()
+            .rposition(|(time, _)| f64::from(*time) <= app.player.status.time_pos);
         for (index, (time, title)) in watch.chapters.iter().enumerate() {
             lines.push(Line::from(Span::styled(
                 format!(
-                    "{} {}  {title}",
+                    "{}{} {}  {title}",
                     if index == app.watch_link_index {
                         ">"
                     } else {
                         " "
                     },
+                    if current == Some(index) { "*" } else { " " },
                     format_time(f64::from(*time))
                 ),
                 app.theme.style("accent"),
@@ -811,7 +864,14 @@ fn render_suggestions(f: &mut Frame, app: &mut App, area: Rect) {
         .round()
         .max(1.0) as u16;
     let stride = thumb_h.max(4) + 1;
-    let visible = (inner.height / stride).max(1) as usize;
+    let visible = (inner.height.saturating_add(1) / stride) as usize;
+    if visible == 0 {
+        f.render_widget(
+            Paragraph::new("Enlarge terminal for suggestions").style(app.theme.style("text_dim")),
+            inner,
+        );
+        return;
+    }
     let first = app.selected_index.saturating_sub(visible.saturating_sub(1));
     let items = app
         .watch_suggestion_cards()
@@ -829,7 +889,7 @@ fn render_suggestions(f: &mut Frame, app: &mut App, area: Rect) {
     }
     for (offset, (index, item)) in items.iter().enumerate() {
         let y = inner.y + offset as u16 * stride;
-        if y + stride > inner.bottom() {
+        if y.saturating_add(stride - 1) > inner.bottom() {
             break;
         }
         let selected = *index == app.selected_index && app.watch_pane == WatchPane::Suggestions;

@@ -76,37 +76,52 @@ impl SponsorBlockClient {
         let cat_json = serde_json::to_string(&self.categories).unwrap_or_else(|_| "[]".to_string());
         let url = format!("{}/api/skipSegments", self.server);
 
-        let resp = match self
+        let mut resp = self
             .client
             .get(&url)
             .query(&[("videoID", video_id), ("categories", &cat_json)])
             .send()
             .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::debug!("SponsorBlock query failed for {video_id}: {e}");
-                return Ok(Vec::new());
-            }
-        };
+            .context("SponsorBlock request failed")?;
 
         if resp.status().as_u16() == 404 {
             let mut guard = self.cache.write().await;
+            if guard.len() >= 64 {
+                guard.clear();
+            }
             guard.insert(video_id.to_string(), Vec::new());
             return Ok(Vec::new());
         }
 
-        if !resp.status().is_success() {
-            return Ok(Vec::new());
+        anyhow::ensure!(resp.status().is_success(), "SponsorBlock request rejected");
+        const MAX_BYTES: usize = 256 * 1024;
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            anyhow::ensure!(
+                chunk.len() <= MAX_BYTES.saturating_sub(body.len()),
+                "SponsorBlock response too large"
+            );
+            body.extend_from_slice(&chunk);
         }
-
-        let segments: Vec<SponsorSegment> = resp
-            .json()
-            .await
-            .context("Failed to parse SponsorBlock response")
-            .unwrap_or_default();
+        let mut segments: Vec<SponsorSegment> =
+            serde_json::from_slice(&body).context("Failed to parse SponsorBlock response")?;
+        segments.retain(|s| {
+            s.action_type == "skip"
+                && self.categories.contains(&s.category)
+                && s.segment.0.is_finite()
+                && s.segment.1.is_finite()
+                && s.segment.0 >= 0.0
+                && s.segment.1 > s.segment.0
+                && !s.uuid.is_empty()
+                && s.uuid.len() <= 128
+        });
+        segments.truncate(128);
+        segments.sort_by(|a, b| a.segment.0.total_cmp(&b.segment.0));
 
         let mut guard = self.cache.write().await;
+        if guard.len() >= 64 {
+            guard.clear();
+        }
         guard.insert(video_id.to_string(), segments.clone());
         Ok(segments)
     }

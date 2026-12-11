@@ -419,7 +419,12 @@ mod tests {
         fs::write(&config, "current config").unwrap();
         fs::write(&auth, serde_json::to_vec(&fixture()).unwrap()).unwrap();
         fs::write(&cookie,"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tcookie-fixture\n").unwrap();
-        let migrated = migrate_into(&store, &[auth.clone()], &[cookie.clone()]).unwrap();
+        let migrated = migrate_into(
+            &store,
+            std::slice::from_ref(&auth),
+            std::slice::from_ref(&cookie),
+        )
+        .unwrap();
         assert!(!auth.exists() && !cookie.exists());
         assert_eq!(migrated.accounts.len(), 1);
         assert_eq!(migrated.cookie_jars.len(), 1);
@@ -428,11 +433,14 @@ mod tests {
         old.accounts.get_mut("fixture-account").unwrap().name = "Outdated".into();
         fs::write(&auth, serde_json::to_vec(&old).unwrap()).unwrap();
         assert_eq!(
-            migrate_into(&store, &[auth.clone()], &[]).unwrap().accounts["fixture-account"].name,
+            migrate_into(&store, std::slice::from_ref(&auth), &[])
+                .unwrap()
+                .accounts["fixture-account"]
+                .name,
             "Example"
         );
         fs::write(&auth, "not credentials").unwrap();
-        assert!(migrate_into(&store, &[auth.clone()], &[]).is_err());
+        assert!(migrate_into(&store, std::slice::from_ref(&auth), &[]).is_err());
         assert!(auth.exists());
         assert_eq!(store.load().unwrap().accounts.len(), 1);
     }

@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::config::ShortsVisibility;
+use crate::config::{MembersVisibility, ShortsVisibility};
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -47,9 +47,18 @@ pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Quit key", "Deliberate normal-mode quit binding; empty leaves q unbound."),
     ("Scripts", "auto uses native text for passing probes; T toggles the selected title. Transliteration is approximate."),
     ("Mixes in search", "Hide Mix/radio results in normal Search; Playlists still shows them."),
-    ("Music search bias", "auto requests Videos and a metadata-based 3–20 minute range; M removes this for the query."),
-    ("Network engine", "auto: finite-range transport for normal YouTube videos, direct MPV for live/local. mpv: direct only. proxy: force finite ranges."),
+    ("Music search bias", "auto requests Videos for music queries without excluding durations; M removes the preference."),
+    ("Network engine", "auto and mpv: direct MPV stream pairing. proxy: experimental verified finite-range transport, explicit opt-in."),
     ("Sidebar at startup", "show always opens it; hide keeps it closed; remember restores the last explicit runtime state."),
+    ("Grid density", "auto uses two-line titles in Search and adjusts other feeds to terminal height; comfortable adds channel metadata."),
+    ("Card avatars", "auto shows channel avatars on wide cards outside Channel views; on/off forces the preference."),
+    ("Members videos", "show keeps membership videos normal; dim de-emphasises them; hide removes them from feeds. :filter members still selects membership cards when visible."),
+    ("Subscriptions strip", "on uses a 3-4 row channel strip when space allows; compact fixes it to 3 rows; off hides it."),
+    ("Remember searches", "Persist up to 200 deduplicated search queries per account in the XDG state directory."),
+    ("Confirm Home quit", "q on Home asks before exiting. Other routes keep q available for route navigation semantics."),
+    ("Enhanced bitrate", "Prefer highest exposed bitrate at the selected resolution and frame rate. Overrides video codec preference in direct MPV; applies next video."),
+    ("Original audio", "Prefer original-language audio when identified by yt-dlp. Explicit language choices take precedence."),
+    ("Channel speed", "Remember speed changes made in Yute for each identified channel, locally; applies next video."),
 ];
 const RESOLUTIONS: &[&str] = &["480p", "720p", "1080p", "1440p", "2160p", "best"];
 const CACHE_SECONDS: &[u16] = &[10, 20, 30, 45, 60, 90, 120];
@@ -141,6 +150,20 @@ fn value(app: &App, index: usize) -> String {
         40 => app.config.search.music_bias.clone(),
         41 => app.config.playback.network_engine.clone(),
         42 => app.config.ui.sidebar_at_launch.clone(),
+        43 => app.config.grid.density.clone(),
+        44 => app.config.grid.card_avatars.clone(),
+        45 => match app.config.content.members {
+            MembersVisibility::Show => "show",
+            MembersVisibility::Dim => "dim",
+            MembersVisibility::Hide => "hide",
+        }
+        .into(),
+        46 => app.config.ui.subscriptions_strip.clone(),
+        47 => toggle(app.config.search.remember),
+        48 => toggle(app.config.ui.confirm_quit),
+        49 => toggle(app.config.playback.enhanced_bitrate),
+        50 => toggle(app.config.playback.prefer_original_audio),
+        51 => toggle(app.config.playback.remember_channel_speed),
         _ => String::new(),
     }
 }
@@ -161,11 +184,11 @@ pub const GROUPS: [&str; 8] = [
 pub fn group(index: usize) -> usize {
     match index {
         3 | 41 => 1,
-        1 | 9..=17 | 32 | 38 | 42 => 2,
-        7 => 3,
-        39 | 40 => 4,
+        1 | 9..=17 | 32 | 38 | 42..=44 | 46 => 2,
+        7 | 45 => 3,
+        39 | 40 | 47 => 4,
         18..=24 | 31 => 5,
-        33..=37 => 6,
+        33..=37 | 48 => 6,
         8 => 7,
         _ => 0,
     }
@@ -187,7 +210,8 @@ pub fn indices(app: &App) -> Vec<usize> {
         .collect::<Vec<_>>();
     if q.is_empty() && g == 2 {
         // Put the settings people use to control layout together at the top.
-        const APPEARANCE_ORDER: &[usize] = &[14, 42, 15, 16, 1, 11, 12, 13, 17, 9, 10, 32, 38];
+        const APPEARANCE_ORDER: &[usize] =
+            &[14, 42, 46, 15, 16, 1, 43, 44, 11, 12, 13, 17, 9, 10, 32, 38];
         indices.sort_by_key(|i| {
             APPEARANCE_ORDER
                 .iter()
@@ -547,6 +571,60 @@ pub fn cycle_setting(app: &mut App, forward: bool) {
             )
             .into()
         }
+        43 => {
+            app.config.grid.density = step(
+                &["auto", "comfortable", "compact", "dense"],
+                &app.config.grid.density.as_str(),
+                forward,
+            )
+            .into();
+            app.scroll_row = 0;
+        }
+        44 => {
+            app.config.grid.card_avatars = step(
+                &["auto", "on", "off"],
+                &app.config.grid.card_avatars.as_str(),
+                forward,
+            )
+            .into()
+        }
+        45 => {
+            let values = [
+                MembersVisibility::Show,
+                MembersVisibility::Dim,
+                MembersVisibility::Hide,
+            ];
+            let current = values
+                .iter()
+                .position(|value| *value == app.config.content.members)
+                .unwrap_or(0);
+            let next = if forward {
+                (current + 1) % values.len()
+            } else {
+                (current + values.len() - 1) % values.len()
+            };
+            app.config.content.members = values[next];
+            app.selected_index = 0;
+            app.scroll_row = 0;
+        }
+        46 => {
+            app.config.ui.subscriptions_strip = step(
+                &["on", "compact", "off"],
+                &app.config.ui.subscriptions_strip.as_str(),
+                forward,
+            )
+            .into();
+        }
+        47 => app.config.search.remember = !app.config.search.remember,
+        48 => app.config.ui.confirm_quit = !app.config.ui.confirm_quit,
+        49 => app.config.playback.enhanced_bitrate = !app.config.playback.enhanced_bitrate,
+        50 => {
+            app.config.playback.prefer_original_audio = !app.config.playback.prefer_original_audio
+        }
+        51 => {
+            app.config.playback.remember_channel_speed = !app.config.playback.remember_channel_speed
+        }
+
         _ => return,
     }
     if app.settings_index == 9 {
@@ -657,6 +735,30 @@ pub fn open_editor(app: &mut App) -> bool {
                 .map(str::to_string)
                 .collect(),
         ),
+        43 => Some(
+            ["auto", "comfortable", "compact", "dense"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
+        44 => Some(
+            ["auto", "on", "off"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
+        45 => Some(
+            ["show", "dim", "hide"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
+        46 => Some(
+            ["on", "compact", "off"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
         _ => None,
     };
     if let Some(options) = choices {
@@ -752,6 +854,31 @@ fn apply_value(app: &mut App, setting: usize, value: &str) -> anyhow::Result<()>
             "show" | "hide" | "remember" => app.config.ui.sidebar_at_launch = value.into(),
             _ => anyhow::bail!("Sidebar at launch must be show, hide or remember"),
         },
+        43 => match value {
+            "auto" | "comfortable" | "compact" | "dense" => {
+                app.config.grid.density = value.into();
+                app.scroll_row = 0;
+            }
+            _ => anyhow::bail!("Grid density must be auto, comfortable, compact or dense"),
+        },
+        44 => match value {
+            "auto" | "on" | "off" => app.config.grid.card_avatars = value.into(),
+            _ => anyhow::bail!("Card avatars must be auto, on or off"),
+        },
+        45 => {
+            app.config.content.members = match value {
+                "show" => MembersVisibility::Show,
+                "dim" => MembersVisibility::Dim,
+                "hide" => MembersVisibility::Hide,
+                _ => anyhow::bail!("Members videos must be show, dim or hide"),
+            };
+            app.selected_index = 0;
+            app.scroll_row = 0;
+        }
+        46 => match value {
+            "on" | "compact" | "off" => app.config.ui.subscriptions_strip = value.into(),
+            _ => anyhow::bail!("Subscriptions strip must be on, compact or off"),
+        },
         _ => anyhow::bail!("This setting uses the toggle control"),
     }
     Ok(())
@@ -846,7 +973,7 @@ pub fn handle_editor_key(app: &mut App, key: crossterm::event::KeyEvent) -> Opti
 pub fn editor_area(app: &App, outer: Rect) -> Option<Rect> {
     use crate::app::SettingEditor;
     let editor = app.setting_editor.as_ref()?;
-    let width = outer.width.saturating_sub(8).min(68).max(24);
+    let width = outer.width.saturating_sub(8).clamp(24, 68);
     let height = match editor {
         SettingEditor::Choice { options, .. } => (options.len() as u16 + 4)
             .min(outer.height.saturating_sub(4))

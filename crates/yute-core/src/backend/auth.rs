@@ -274,16 +274,13 @@ impl AuthContext {
         Ok(())
     }
     pub fn save_auth_file(&self, _path: &Path) -> Result<()> {
+        if self.cancelled.is_cancelled() || self.account_id.is_none() {
+            return Ok(());
+        }
         crate::credentials::update(|storage| {
-            let Some(id) = self
-                .account_id
-                .as_ref()
-                .or(storage.active_account.as_ref())
-                .cloned()
-            else {
+            let Some(account) = self.existing_session_account(storage) else {
                 return Ok(());
             };
-            let account = storage.accounts.entry(id).or_default();
             if let Some(token) = &self.access_token {
                 account.access_token = token.clone();
             }
@@ -296,6 +293,30 @@ impl AuthContext {
             account.needs_login = self.needs_login;
             if self.needs_login {
                 account.access_token = SecretString::default();
+            }
+            Ok(())
+        })
+    }
+
+    // Never use the currently selected account as a fallback for an old
+    // request, and never recreate an account that was removed meanwhile.
+    fn existing_session_account<'a>(
+        &self,
+        storage: &'a mut AuthStorage,
+    ) -> Option<&'a mut AuthAccount> {
+        if self.cancelled.is_cancelled() {
+            return None;
+        }
+        storage.accounts.get_mut(self.account_id.as_ref()?)
+    }
+
+    pub(crate) fn save_visitor_data(&self) -> Result<()> {
+        if self.cancelled.is_cancelled() || self.account_id.is_none() {
+            return Ok(());
+        }
+        crate::credentials::update(|storage| {
+            if let Some(account) = self.existing_session_account(storage) {
+                account.visitor_data = self.visitor_data.clone();
             }
             Ok(())
         })
@@ -386,10 +407,10 @@ impl AuthContext {
                 let value: SecretString = parts[6].trim().into();
 
                 if domain.contains("youtube.com") {
-                    if name == "SAPISID" || name == "__Secure-3PAPISID" {
-                        if self.sapisid.is_none() || name == "SAPISID" {
-                            self.sapisid = Some(value.clone());
-                        }
+                    if (name == "SAPISID" || name == "__Secure-3PAPISID")
+                        && (self.sapisid.is_none() || name == "SAPISID")
+                    {
+                        self.sapisid = Some(value.clone());
                     }
                     yt_cookies.insert(name, value);
                 } else if domain == ".google.com"
@@ -616,7 +637,27 @@ impl std::fmt::Debug for DeviceTokenResponse {
 
 #[cfg(test)]
 mod oauth_scope_tests {
-    use super::OAUTH_SCOPE;
+    use super::*;
+
+    #[test]
+    fn cancelled_or_removed_session_cannot_modify_another_account() {
+        let mut storage = AuthStorage {
+            active_account: Some("other".into()),
+            ..Default::default()
+        };
+        storage
+            .accounts
+            .insert("other".into(), AuthAccount::default());
+        let mut context = AuthContext::default();
+        assert!(context.existing_session_account(&mut storage).is_none());
+        context.account_id = Some("removed".into());
+        assert!(context.existing_session_account(&mut storage).is_none());
+        assert_eq!(storage.accounts.len(), 1);
+        context.account_id = Some("other".into());
+        assert!(context.existing_session_account(&mut storage).is_some());
+        context.cancelled.cancel();
+        assert!(context.existing_session_account(&mut storage).is_none());
+    }
 
     #[test]
     fn device_login_requests_youtube_write_scope_without_legacy_gdata_scope() {

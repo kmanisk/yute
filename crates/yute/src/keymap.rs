@@ -202,20 +202,135 @@ pub const WATCH_BINDINGS: &[(&str, Action, &str, bool)] = &[
     ("]", Action::NextChip, "Next description link", false),
 ];
 
+/// Non-character bindings that are also part of the public keyboard contract.
+pub const CORE_BINDINGS: &[(&str, Action, &str)] = &[
+    ("←", Action::Left, "Previous column"),
+    ("↓", Action::Down, "Next row"),
+    ("↑", Action::Up, "Previous row"),
+    ("→", Action::Right, "Next column"),
+    ("Enter", Action::PlayDefault, "Open/play selected entity"),
+    ("Shift-Enter", Action::ItemActions, "Open item actions"),
+    ("Esc", Action::Back, "Back / close"),
+    ("Tab", Action::CycleFocusForward, "Next pane"),
+    ("Shift-Tab", Action::CycleFocusBackward, "Previous pane"),
+    ("Ctrl-d", Action::HalfPageDown, "Half page down"),
+    ("Ctrl-u", Action::HalfPageUp, "Half page up"),
+    ("Ctrl-f", Action::PageDown, "Page down"),
+    ("Ctrl-b", Action::PageUp, "Page up"),
+    ("Ctrl-o", Action::NavBackHistory, "Back in route history"),
+    (
+        "Ctrl-i",
+        Action::NavForwardHistory,
+        "Forward in route history",
+    ),
+    ("Ctrl-l", Action::Redraw, "Redraw terminal"),
+    ("Ctrl-c", Action::ForceQuit, "Quit yute"),
+    ("R", Action::HardRefresh, "Hard refresh"),
+    ("Space e", Action::FocusSidebar, "Focus/toggle sidebar"),
+    ("Alt-e", Action::FocusSidebar, "Focus/toggle sidebar"),
+    ("yy", Action::YankUrl, "Copy selected URL"),
+    ("zz", Action::CenterSelection, "Center selected row"),
+    ("zt", Action::AlignTop, "Align selected row to top"),
+    ("zb", Action::AlignBottom, "Align selected row to bottom"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindingHelp {
+    pub key: String,
+    pub action: Action,
+    pub description: &'static str,
+    pub watch_only: bool,
+}
+
+pub fn binding_registry() -> Vec<BindingHelp> {
+    let mut out = CORE_BINDINGS
+        .iter()
+        .map(|(key, action, description)| BindingHelp {
+            key: (*key).into(),
+            action: *action,
+            description,
+            watch_only: false,
+        })
+        .collect::<Vec<_>>();
+    out.extend(
+        BINDINGS
+            .iter()
+            .map(|(key, action, description)| BindingHelp {
+                key: key.to_string(),
+                action: *action,
+                description,
+                watch_only: false,
+            }),
+    );
+    out.extend(
+        G_BINDINGS
+            .iter()
+            .map(|(key, action, description)| BindingHelp {
+                key: format!("g{key}"),
+                action: *action,
+                description,
+                watch_only: false,
+            }),
+    );
+    out.extend(
+        WATCH_BINDINGS
+            .iter()
+            .flat_map(|(keys, action, description, _)| {
+                keys.chars().map(move |key| BindingHelp {
+                    key: key.to_string(),
+                    action: *action,
+                    description,
+                    watch_only: true,
+                })
+            }),
+    );
+    out
+}
+
+pub fn markdown_reference() -> String {
+    let mut out = String::from(
+        "# Keyboard reference\n\nGenerated from the key registries in `crates/yute/src/keymap.rs`. Contextual Help and the action bar use the same registry.\n\n| Key | Context | Action |\n| --- | --- | --- |\n",
+    );
+    for binding in binding_registry() {
+        out.push_str(&format!(
+            "| `{}` | {} | {} |\n",
+            binding.key.replace('|', r"\|"),
+            if binding.watch_only {
+                "Watch"
+            } else {
+                "Normal"
+            },
+            binding.description.replace('|', r"\|"),
+        ));
+    }
+    out.push_str("\nHome adds one route-specific safety rule: plain `q` opens the quit confirmation when `[ui].confirm_quit = true`; text-entry modes still receive the literal character.\n");
+    out
+}
+
+pub fn binding_for_action(action: Action, watch: bool) -> Option<BindingHelp> {
+    let registry = binding_registry();
+    if watch {
+        if let Some(binding) = registry
+            .iter()
+            .find(|binding| binding.action == action && binding.watch_only)
+        {
+            return Some(binding.clone());
+        }
+    }
+    registry
+        .into_iter()
+        .find(|binding| binding.action == action && !binding.watch_only)
+}
+
+pub fn preferred_binding(action: Action) -> Option<BindingHelp> {
+    binding_for_action(action, false)
+}
+
+#[derive(Default)]
 pub struct KeymapState {
     count_buf: String,
     prefix_char: Option<char>,
     prefix_at: Option<std::time::Instant>,
-}
-
-impl Default for KeymapState {
-    fn default() -> Self {
-        Self {
-            count_buf: String::new(),
-            prefix_char: None,
-            prefix_at: None,
-        }
-    }
 }
 
 impl KeymapState {

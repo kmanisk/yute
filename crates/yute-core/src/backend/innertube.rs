@@ -157,9 +157,10 @@ impl InnerTubeBackend {
             let mut guard = self.auth.lock().unwrap();
             if guard.visitor_data.as_deref() != Some(vis) {
                 guard.visitor_data = Some(vis.into());
-                if let Some(path) = guard.auth_file_path.clone() {
+                if guard.auth_file_path.is_some() {
                     let context = guard.clone();
-                    tokio::task::spawn_blocking(move || context.save_auth_file(&path));
+                    // Visitor updates must not overwrite a newer access token.
+                    tokio::task::spawn_blocking(move || context.save_visitor_data());
                 }
             }
         }
@@ -301,6 +302,55 @@ impl InnerTubeBackend {
             auth.access_token = None;
         }
         result
+    }
+
+    fn uses_tv_client(&self) -> bool {
+        self.auth.lock().unwrap().client_name == "TVHTML5"
+    }
+
+    async fn anonymous_web_channel_videos(&self, id: &str) -> Option<FeedPage> {
+        if !self.uses_tv_client() || !id.starts_with("UC") {
+            return None;
+        }
+        // WEB fallback is intentionally credential-free. Do not clone the active
+        // AuthContext: that could carry OAuth/page identity into this request.
+        let auth = AuthContext {
+            client_name: "WEB".into(),
+            client_version: "2.20240101.00.00".into(),
+            ..Default::default()
+        };
+        let web = InnerTubeBackend::new(auth);
+        let value = web
+            .post_endpoint(
+                "browse",
+                web.make_body(json!({
+                    "browseId": id,
+                    "params": "EgZ2aWRlb3PyBgQKAjoA"
+                })),
+            )
+            .await
+            .ok()?;
+        let page = parse_feed_page(&value);
+        (!page.items.is_empty()).then_some(page)
+    }
+
+    async fn merge_anonymous_web_videos(&self, id: &str, page: &mut FeedPage) {
+        let Some(web) = self.anonymous_web_channel_videos(id).await else {
+            return;
+        };
+        let mut seen = page
+            .items
+            .iter()
+            .map(|card| card.id().to_string())
+            .collect::<std::collections::HashSet<_>>();
+        for card in web.items {
+            if seen.insert(card.id().to_string()) {
+                page.items.push(card);
+            }
+        }
+        if page.chips.is_empty() && !web.chips.is_empty() {
+            page.chips = web.chips;
+        }
     }
 
     pub fn make_body(&self, extra: Value) -> Value {
@@ -529,6 +579,40 @@ impl Backend for InnerTubeBackend {
         options: &crate::search::Options,
         token: Option<&str>,
     ) -> Result<FeedPage> {
+        use crate::search::{parse_web_video_page, prefers_web_video, WEB_VIDEO_TOKEN};
+        let web_token = token.and_then(|t| t.strip_prefix(WEB_VIDEO_TOKEN));
+        if web_token.is_some() || (token.is_none() && prefers_web_video(options)) {
+            let auth = {
+                let current = self.auth.lock().unwrap();
+                AuthContext {
+                    client_name: "WEB".into(),
+                    client_version: "2.20240101.00.00".into(),
+                    hl: current.hl.clone(),
+                    gl: current.gl.clone(),
+                    cancelled: current.cancelled.clone(),
+                    ..Default::default()
+                }
+            };
+            let web = InnerTubeBackend::new(auth);
+            let payload = match web_token {
+                Some(t) => json!({"continuation":t}),
+                None => json!({"query":q,"params":options.params()}),
+            };
+            let result = web
+                .post_endpoint("search", web.make_body(payload))
+                .await
+                .and_then(|value| parse_web_video_page(&value));
+            match result {
+                Ok(page) if web_token.is_some() || !page.items.is_empty() => return Ok(page),
+                Err(error)
+                    if web_token.is_some() || error.is::<crate::accounts::AccountCancelled>() =>
+                {
+                    return Err(error)
+                }
+                // A new query can fall back to TV. Never send WEB tokens to TV.
+                _ => {}
+            }
+        }
         let payload = match token {
             Some(t) => json!({"continuation":t}),
             None => {
@@ -590,6 +674,12 @@ impl Backend for InnerTubeBackend {
             "videoId": video_id
         }));
         let val = self.post_endpoint("next", body).await?;
+        if let Some(playability) = crate::backend::parse::find_json_key(&val, "playabilityStatus") {
+            let reason = crate::backend::parse::extract_text(playability).to_ascii_lowercase();
+            if reason.contains("member") || reason.contains("join this channel") {
+                return Err(crate::backend::MembersOnlyVideo.into());
+            }
+        }
         let mut watch_data = parse_watch_data(&val)?;
 
         if watch_data.video.id.is_empty() {
@@ -613,7 +703,11 @@ impl Backend for InnerTubeBackend {
             "params": tab_param
         }));
         let val = self.post_endpoint("browse", body).await?;
-        Ok(parse_feed_page(&val))
+        let mut page = parse_feed_page(&val);
+        if tab == ChannelTab::Videos {
+            self.merge_anonymous_web_videos(id, &mut page).await;
+        }
+        Ok(page)
     }
 
     async fn channel_page(
@@ -627,11 +721,25 @@ impl Backend for InnerTubeBackend {
         }
         let value = self.post_endpoint("browse", self.make_body(extra)).await?;
         let mut page = crate::backend::parse::parse_channel_page(&value, id);
+        let selected_videos = page
+            .tabs
+            .iter()
+            .any(|tab| tab.selected && tab.title.eq_ignore_ascii_case("videos"))
+            || params == Some("EgZ2aWRlb3PyBgQKAjoA");
+        if selected_videos {
+            self.merge_anonymous_web_videos(id, &mut page.feed).await;
+        }
         if id == crate::backend::models::SUBSCRIPTIONS_BROWSE_ID && params.is_some() {
             // These are sibling subscribed channels, not tabs of the selected channel.
             page.tabs.clear();
         }
         Ok(page)
+    }
+
+    async fn channel_details(&self, id: &str) -> Result<crate::backend::models::ChannelDetails> {
+        let body = self.make_body(json!({ "browseId": id }));
+        let value = self.post_endpoint("browse", body).await?;
+        Ok(crate::backend::parse::parse_channel_details(&value))
     }
 
     async fn live_chat(&self, token: &str) -> Result<ChatBatch> {
@@ -1165,6 +1273,95 @@ fn parse_account_feed(value: &Value) -> Result<FeedPage> {
     }
 }
 
+/// TV subscriptions expose channel tabs, independently of Home video shelves.
+pub fn parse_subscribed_channels(value: &Value) -> Result<FeedPage> {
+    use crate::backend::models::{
+        subscription_tab_card_id, Card, ChannelCard, SUBSCRIPTIONS_BROWSE_ID,
+    };
+    if crate::backend::parse::find_json_key(value, "loggedOut").and_then(Value::as_bool)
+        == Some(true)
+    {
+        return Err(crate::oauth::NeedsLogin.into());
+    }
+    let mut items = vec![];
+    let mut ids = std::collections::HashSet::new();
+    fn visit(v: &Value, out: &mut Vec<Card>, ids: &mut std::collections::HashSet<String>) {
+        if let Some(Card::Channel(c)) = crate::backend::parse::parse_card(v) {
+            if ids.insert(c.id.clone()) {
+                out.push(Card::Channel(c));
+            }
+        }
+        if let Some(tab) = v.get("tabRenderer") {
+            let endpoint = tab
+                .get("endpoint")
+                .or_else(|| tab.get("navigationEndpoint"));
+            let browse = endpoint.and_then(|e| e.get("browseEndpoint"));
+            let browse_id = browse
+                .and_then(|e| e.get("browseId"))
+                .and_then(Value::as_str);
+            let params = browse.and_then(|e| e.get("params")).and_then(Value::as_str);
+            let title = tab
+                .get("title")
+                .map(crate::backend::parse::extract_text)
+                .unwrap_or_default();
+            let avatar = crate::backend::parse::extract_best_thumbnail(tab);
+
+            // Older TV responses advertised a normal UC endpoint. Current TV
+            // responses advertise subscribed channels as FEsubscriptions tabs with
+            // per-channel opaque params. Both are real browse endpoints.
+            let identity = browse_id
+                .filter(|id| id.starts_with("UC"))
+                .map(str::to_owned)
+                .or_else(|| {
+                    (browse_id == Some(SUBSCRIPTIONS_BROWSE_ID)
+                        && params.is_some()
+                        && !title.is_empty()
+                        && !avatar.is_empty())
+                    .then(|| subscription_tab_card_id(params.unwrap_or_default()))
+                });
+            if let Some(id) = identity {
+                if ids.insert(id.clone()) {
+                    out.push(Card::Channel(ChannelCard {
+                        id,
+                        title,
+                        handle: None,
+                        subscribers: None,
+                        avatar_url: (!avatar.is_empty()).then_some(avatar),
+                        verified: false,
+                    }));
+                }
+            }
+        }
+        match v {
+            Value::Object(m) => {
+                for child in m.values() {
+                    visit(child, out, ids);
+                }
+            }
+            Value::Array(a) => {
+                for child in a {
+                    visit(child, out, ids);
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(value, &mut items, &mut ids);
+    let continuation = crate::backend::parse::parse_continuation(value);
+    if items.is_empty()
+        && crate::backend::parse::find_json_key(value, "emptyContentRenderer").is_none()
+    {
+        return Err(anyhow!(
+            "YouTube did not return recognizable subscribed channel tabs"
+        ));
+    }
+    Ok(FeedPage {
+        items,
+        chips: vec![],
+        continuation,
+    })
+}
+
 #[cfg(test)]
 mod account_feed_tests {
     use super::*;
@@ -1265,93 +1462,4 @@ mod account_feed_tests {
         assert!(backend.playlists().await.is_err());
         assert!(backend.playlist("LL").await.is_err());
     }
-}
-
-/// TV subscriptions expose channel tabs, independently of Home video shelves.
-pub fn parse_subscribed_channels(value: &Value) -> Result<FeedPage> {
-    use crate::backend::models::{
-        subscription_tab_card_id, Card, ChannelCard, SUBSCRIPTIONS_BROWSE_ID,
-    };
-    if crate::backend::parse::find_json_key(value, "loggedOut").and_then(Value::as_bool)
-        == Some(true)
-    {
-        return Err(crate::oauth::NeedsLogin.into());
-    }
-    let mut items = vec![];
-    let mut ids = std::collections::HashSet::new();
-    fn visit(v: &Value, out: &mut Vec<Card>, ids: &mut std::collections::HashSet<String>) {
-        if let Some(Card::Channel(c)) = crate::backend::parse::parse_card(v) {
-            if ids.insert(c.id.clone()) {
-                out.push(Card::Channel(c));
-            }
-        }
-        if let Some(tab) = v.get("tabRenderer") {
-            let endpoint = tab
-                .get("endpoint")
-                .or_else(|| tab.get("navigationEndpoint"));
-            let browse = endpoint.and_then(|e| e.get("browseEndpoint"));
-            let browse_id = browse
-                .and_then(|e| e.get("browseId"))
-                .and_then(Value::as_str);
-            let params = browse.and_then(|e| e.get("params")).and_then(Value::as_str);
-            let title = tab
-                .get("title")
-                .map(crate::backend::parse::extract_text)
-                .unwrap_or_default();
-            let avatar = crate::backend::parse::extract_best_thumbnail(tab);
-
-            // Older TV responses advertised a normal UC endpoint. Current TV
-            // responses advertise subscribed channels as FEsubscriptions tabs with
-            // per-channel opaque params. Both are real browse endpoints.
-            let identity = browse_id
-                .filter(|id| id.starts_with("UC"))
-                .map(str::to_owned)
-                .or_else(|| {
-                    (browse_id == Some(SUBSCRIPTIONS_BROWSE_ID)
-                        && params.is_some()
-                        && !title.is_empty()
-                        && !avatar.is_empty())
-                    .then(|| subscription_tab_card_id(params.unwrap_or_default()))
-                });
-            if let Some(id) = identity {
-                if ids.insert(id.clone()) {
-                    out.push(Card::Channel(ChannelCard {
-                        id,
-                        title,
-                        handle: None,
-                        subscribers: None,
-                        avatar_url: (!avatar.is_empty()).then_some(avatar),
-                        verified: false,
-                    }));
-                }
-            }
-        }
-        match v {
-            Value::Object(m) => {
-                for child in m.values() {
-                    visit(child, out, ids);
-                }
-            }
-            Value::Array(a) => {
-                for child in a {
-                    visit(child, out, ids);
-                }
-            }
-            _ => {}
-        }
-    }
-    visit(value, &mut items, &mut ids);
-    let continuation = crate::backend::parse::parse_continuation(value);
-    if items.is_empty()
-        && crate::backend::parse::find_json_key(value, "emptyContentRenderer").is_none()
-    {
-        return Err(anyhow!(
-            "YouTube did not return recognizable subscribed channel tabs"
-        ));
-    }
-    Ok(FeedPage {
-        items,
-        chips: vec![],
-        continuation,
-    })
 }

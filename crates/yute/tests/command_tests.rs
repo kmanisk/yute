@@ -34,6 +34,68 @@ fn parse_commands_and_arguments() {
     );
 }
 #[test]
+fn playback_modes_validate_arguments() {
+    for input in [
+        ":repeat on",
+        ":repeat off",
+        ":ab-loop 10 20",
+        ":ab-loop 1:10 1:20",
+        ":ab-loop off",
+        ":audio-only on",
+        ":audio-only off",
+    ] {
+        assert!(commands::parse(input).is_ok(), "{input}");
+    }
+    for input in [
+        ":repeat maybe",
+        ":ab-loop 20 10",
+        ":ab-loop -1 5",
+        ":ab-loop 1 1",
+        ":ab-loop NaN 5",
+        ":ab-loop 1 2 3",
+        ":ab-loop 1:99 120",
+        ":audio-only maybe",
+    ] {
+        assert!(commands::parse(input).is_err(), "{input}");
+    }
+}
+#[test]
+fn session_commands_are_typed_and_bounded() {
+    assert_eq!(
+        commands::parse(":sleep 10").unwrap(),
+        Command::Sleep(Some(10))
+    );
+    assert_eq!(commands::parse(":sleep off").unwrap(), Command::Sleep(None));
+    assert_eq!(
+        commands::parse(":subtitles 2").unwrap(),
+        Command::Subtitles("2".into())
+    );
+    assert_eq!(
+        commands::parse(":sponsorblock on").unwrap(),
+        Command::SponsorBlock(true)
+    );
+    assert_eq!(
+        commands::parse(":queue repeat on").unwrap(),
+        Command::QueueRepeat(true)
+    );
+    assert_eq!(
+        commands::parse(":queue shuffle").unwrap(),
+        Command::QueueShuffle
+    );
+    for input in [
+        ":sleep 0",
+        ":sleep 1441",
+        ":sleep -1",
+        ":subtitles 0",
+        ":subtitles abc",
+        ":sponsorblock maybe",
+        ":queue repeat maybe",
+    ] {
+        assert!(commands::parse(input).is_err(), "{input}");
+    }
+}
+
+#[test]
 fn invalid_commands_never_panic_or_dispatch() {
     for input in [
         "",
@@ -117,20 +179,51 @@ fn completion_and_aliases_are_unambiguous() {
     );
 }
 #[test]
-fn session_history_preserves_draft_and_is_bounded() {
+fn session_history_preserves_draft_prefix_dedupes_and_is_bounded() {
     let mut history = History::default();
     assert_eq!(history.previous("draft"), "draft");
-    for i in 0..120 {
+    for i in 0..240 {
         history.record(&format!("search {i}"));
     }
-    assert_eq!(history.previous("draft"), "search 119");
-    assert_eq!(history.previous("ignored"), "search 118");
-    assert_eq!(history.next_entry(), "search 119");
-    assert_eq!(history.next_entry(), "draft");
-    for _ in 0..200 {
-        history.previous("ignored");
-    }
-    assert_eq!(history.previous("ignored"), "search 20");
+    assert_eq!(history.len(), 200);
+    assert_eq!(history.previous(""), "search 239");
+    assert_eq!(history.previous("ignored"), "search 238");
+    assert_eq!(history.next_entry(), "search 239");
+    assert_eq!(history.next_entry(), "");
+    assert_eq!(history.previous("draft"), "draft");
+    history.record("search 200");
+    assert_eq!(history.previous("search 2"), "search 200");
+    assert_eq!(history.previous("ignored"), "search 239");
+    assert_eq!(history.next_entry(), "search 200");
+    assert_eq!(history.next_entry(), "search 2");
+    history.record("search 200");
+    assert_eq!(history.previous(""), "search 200");
+}
+
+#[test]
+fn persistent_histories_round_trip_and_are_isolated_by_namespace() {
+    let suffix = format!(
+        "test-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("history")
+    );
+    let a = format!("{suffix}-a");
+    let b = format!("{suffix}-b");
+    let mut search = History::default();
+    let mut command = History::default();
+    search.record("coding");
+    search.record("gaming");
+    command.record("history");
+    commands::save_histories(&a, &search, &command, true).unwrap();
+    let (mut loaded_search, mut loaded_command) = commands::load_histories(&a, true);
+    assert_eq!(loaded_search.previous(""), "gaming");
+    assert_eq!(loaded_search.previous("ignored"), "coding");
+    assert_eq!(loaded_command.previous(""), "history");
+    let (other_search, other_command) = commands::load_histories(&b, true);
+    assert!(other_search.is_empty());
+    assert!(other_command.is_empty());
+    let _ = std::fs::remove_file(commands::history_path(&a));
+    let _ = std::fs::remove_file(commands::history_path(&b));
 }
 #[test]
 fn command_help_and_keyboard_help_are_separate() {
@@ -159,4 +252,13 @@ fn quality_command_accepts_limits_and_rejects_unbounded_input() {
         assert!(parse(&format!(":quality {arg}")).is_err());
     }
     assert!(completions("quality 7").contains(&"quality 720p".into()));
+}
+
+#[test]
+fn command_reference_matches_registry() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/commands.md");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        commands::markdown_reference()
+    );
 }

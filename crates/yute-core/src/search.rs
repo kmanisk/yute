@@ -240,6 +240,87 @@ mod tests {
     }
 }
 
+pub(crate) const WEB_VIDEO_TOKEN: &str = "yute:web-video:";
+
+/// Ordinary video searches can use the public WEB client without transferring
+/// the user's TV OAuth identity or mixing WEB and TV continuation tokens.
+pub(crate) fn prefers_web_video(options: &Options) -> bool {
+    options.kind == Some(Kind::Video)
+        && options.duration.is_none()
+        && options.date.is_none()
+        && options.features.is_empty()
+        && !options.popularity
+}
+
+/// Only collect primary WEB video results, not recommendation shelves, ads,
+/// secondary columns or their unrelated continuation tokens.
+pub(crate) fn parse_web_video_page(
+    value: &serde_json::Value,
+) -> anyhow::Result<crate::backend::models::FeedPage> {
+    use crate::backend::{
+        models::{Card, FeedPage},
+        parse::parse_video_renderer,
+    };
+    let mut sections = Vec::new();
+    if let Some(items) = value
+        .pointer(
+            "/contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents",
+        )
+        .and_then(|v| v.as_array())
+    {
+        sections.push(items);
+    } else {
+        for key in [
+            "onResponseReceivedCommands",
+            "onResponseReceivedActions",
+            "onResponseReceivedEndpoints",
+        ] {
+            if let Some(commands) = value.get(key).and_then(|v| v.as_array()) {
+                for command in commands {
+                    for path in [
+                        "/appendContinuationItemsAction/continuationItems",
+                        "/reloadContinuationItemsCommand/continuationItems",
+                    ] {
+                        if let Some(items) = command.pointer(path).and_then(|v| v.as_array()) {
+                            sections.push(items);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if sections.is_empty() {
+        anyhow::bail!("Unrecognized WEB video search response");
+    }
+    let mut page = FeedPage::default();
+    let mut seen = std::collections::HashSet::new();
+    for section in sections {
+        for item in section {
+            if let Some(results) = item
+                .pointer("/itemSectionRenderer/contents")
+                .and_then(|v| v.as_array())
+            {
+                for result in results {
+                    if let Some(video) = result.get("videoRenderer").and_then(parse_video_renderer)
+                    {
+                        if seen.insert(video.id.clone()) {
+                            page.items.push(Card::Video(video));
+                        }
+                    }
+                }
+            }
+            if let Some(token) = item
+                .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
+                .and_then(|v| v.as_str())
+                .filter(|t| !t.is_empty())
+            {
+                page.continuation = Some(format!("{WEB_VIDEO_TOKEN}{token}"));
+            }
+        }
+    }
+    Ok(page)
+}
+
 /// TV's primary paged result shelf precedes unpaged alternative shelves. Preserve
 /// server order and continuation; do not interpret localized titles as semantics.
 pub fn parse_page(value: &serde_json::Value) -> crate::backend::models::FeedPage {
@@ -270,6 +351,35 @@ pub fn parse_page(value: &serde_json::Value) -> crate::backend::models::FeedPage
 mod page_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn public_video_search_preserves_primary_order_and_token_origin() {
+        let card = |id: &str| json!({"videoRenderer":{"videoId":id,"title":{"simpleText":"Song"},"ownerText":{"runs":[{"text":"Uploader"}]}}});
+        let token = |id: &str| json!({"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":id}}}});
+        let sections = json!([{"itemSectionRenderer":{"contents":[card("first"),{"shelfRenderer":{"content":card("unrelated"),"continuations":[token("wrong")]}},card("second"),card("first")]}},token("next")]);
+        let first = json!({"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":sections}},"secondaryContents":card("secondary")}}});
+        let page = parse_web_video_page(&first).unwrap();
+        assert_eq!(
+            page.items.iter().map(|c| c.id()).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(page.continuation.as_deref(), Some("yute:web-video:next"));
+        let next = json!({"onResponseReceivedCommands":[{"appendContinuationItemsAction":{"continuationItems":sections}}]});
+        let page = parse_web_video_page(&next).unwrap();
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.continuation.as_deref(), Some("yute:web-video:next"));
+        assert!(parse_web_video_page(&json!({"unexpected":true})).is_err());
+        assert!(prefers_web_video(&Options {
+            kind: Some(Kind::Video),
+            ..Default::default()
+        }));
+        assert!(!prefers_web_video(&Options {
+            kind: Some(Kind::Video),
+            duration: Some(Duration::Short),
+            ..Default::default()
+        }));
+        assert!(!prefers_web_video(&Options::default()));
+    }
+
     #[test]
     fn only_primary_tv_shelf_not_alternative_recommendations() {
         let card = |id: &str, title: &str| json!({"videoRenderer":{"videoId":id,"title":{"simpleText":title}}});

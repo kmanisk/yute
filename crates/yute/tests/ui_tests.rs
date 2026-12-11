@@ -328,7 +328,7 @@ fn test_fixed_three_columns_preserve_selection_when_scrolling() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("Channel 10"));
+    assert!(text.contains("Test Video Title Number 10"));
     assert_eq!(app.selected_card().unwrap().id(), "test_vid_10");
 }
 
@@ -448,6 +448,27 @@ fn test_confirming_quit_modal() {
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| yute::ui::draw(f, &mut app)).unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>();
+    assert!(text.contains("Quit yute?"));
+    assert!(text.contains("[y] Yes"));
+    assert!(text.contains("[n] No"));
+
+    app.download_active = true;
+    terminal.draw(|f| yute::ui::draw(f, &mut app)).unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>();
+    assert!(text.contains("download is active"));
 }
 
 #[test]
@@ -576,11 +597,13 @@ fn watch_keys_navigate_content_without_player_controls() {
 
 #[test]
 fn credential_debug_never_exposes_auth_values() {
-    let mut auth = yute::backend::auth::AuthContext::default();
-    auth.access_token = Some("access-fixture".into());
-    auth.refresh_token = Some("refresh-fixture".into());
-    auth.cookie_header = Some("cookie-fixture".into());
-    auth.visitor_data = Some("visitor-fixture".into());
+    let auth = yute::backend::auth::AuthContext {
+        access_token: Some("access-fixture".into()),
+        refresh_token: Some("refresh-fixture".into()),
+        cookie_header: Some("cookie-fixture".into()),
+        visitor_data: Some("visitor-fixture".into()),
+        ..Default::default()
+    };
     let debug = format!("{auth:?}");
     for secret in [
         "access-fixture",
@@ -667,7 +690,7 @@ fn test_meta_line_formatting_priority() {
     let shorts_text: String = shorts.into_iter().map(|s| s.content.to_string()).collect();
     assert_eq!(shorts_text, "500K views");
 
-    // Medium width drops published age first before dropping views
+    // Medium width drops/truncates channel first and preserves views + age.
     let medium = format_meta_line(
         "VeryLongChannelNameHere",
         false,
@@ -678,7 +701,7 @@ fn test_meta_line_formatting_priority() {
     );
     let med_text: String = medium.into_iter().map(|s| s.content.to_string()).collect();
     assert!(med_text.contains("10K views"));
-    assert!(!med_text.contains("5 hours ago"));
+    assert!(med_text.contains("5 hours ago"));
 
     // Narrow width truncates channel without cutting numbers/words mid-way
     let narrow = format_meta_line("SuperLongChannelName", false, None, None, 10, style);
@@ -885,20 +908,19 @@ fn compact_footer_and_card_hierarchy() {
     let rows: Vec<String> = (0..39)
         .map(|y| (0..120).map(|x| buffer[(x, y)].symbol()).collect())
         .collect();
-    let channel_row = rows
+    let metadata_row = rows
         .iter()
-        .position(|line| line.contains("Channel 1"))
-        .unwrap();
-    assert!(rows[channel_row + 1].contains("15K views"));
-    assert!(rows[channel_row + 1].contains("3 days ago"));
-    let accent_cells = buffer
+        .position(|line| line.contains("15K views"))
+        .expect("compact cards preserve views before channel text");
+    assert!(!rows[metadata_row].contains("NORMAL"));
+    let selected_cells = buffer
         .content
         .iter()
-        .filter(|cell| cell.fg == app.theme.accent)
+        .filter(|cell| cell.modifier.contains(ratatui::style::Modifier::REVERSED))
         .count();
     assert!(
-        accent_cells > 10,
-        "Selected card needs a visible accent border"
+        selected_cells > 4,
+        "Selected compact card needs visible text-row emphasis"
     );
 }
 
@@ -956,7 +978,7 @@ fn wide_grid_fills_content_and_uses_more_than_three_columns() {
     for width in [180, 210, 240, 280] {
         let geometry = GridGeometry::new(Rect::new(0, 0, width, 50), &config.grid, 9., 18.);
         assert!(geometry.columns > 3 && geometry.columns <= 8);
-        assert!((30..=44).contains(&geometry.card_width));
+        assert!((20..=44).contains(&geometry.card_width));
         assert!(geometry.first_column_offset <= 4);
         let physical_aspect =
             geometry.thumbnail_width as f32 * 9. / (geometry.thumbnail_height as f32 * 18.);
@@ -1073,4 +1095,147 @@ fn navigation_cancels_avatar_metadata_and_retains_selection_on_resize() {
     let token = app.metadata_cancelled.clone();
     app.transition(yute::app::Screen::Search, false);
     assert!(token.is_cancelled());
+}
+
+#[test]
+fn subscriptions_strip_handles_long_names_hindi_overflow_and_visibility() {
+    use yute::app::{Focus, Screen};
+    use yute::backend::models::ChannelCard;
+    let mut app = create_mock_app();
+    app.screen = Screen::Subscriptions;
+    app.focus = Focus::SubscriptionsStrip;
+    app.config.ui.subscriptions_strip = "on".into();
+    app.subscribed_channels = (0..52)
+        .map(|index| {
+            Card::Channel(ChannelCard {
+                id: format!("UC{index:022}"),
+                title: if index % 3 == 0 {
+                    format!("विज्ञान और तकनीक का बहुत लंबा चैनल {index}")
+                } else {
+                    format!("Extremely Long Science Technology Channel Name {index}")
+                },
+                handle: Some(format!("@channel{index}")),
+                subscribers: None,
+                avatar_url: None,
+                verified: false,
+            })
+        })
+        .collect();
+    app.subscriptions_strip_index = 18;
+    app.subscription_new_channels
+        .insert("UC0000000000000000000018".into());
+
+    let mut terminal = Terminal::new(TestBackend::new(135, 32)).unwrap();
+    terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+    let text = (0..32)
+        .map(|y| {
+            (0..135)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains('◀') && text.contains('▶'));
+    assert!(text.contains("Strip 19/53"));
+    assert!(!text.contains("Channel Name 17Extremely"));
+
+    app.terminal_height = 27;
+    assert_eq!(
+        yute::ui::subscription_strip::height(&app, ratatui::layout::Rect::new(0, 0, 135, 22)),
+        0
+    );
+    app.terminal_height = 32;
+    app.config.ui.subscriptions_strip = "compact".into();
+    assert_eq!(
+        yute::ui::subscription_strip::height(&app, ratatui::layout::Rect::new(0, 0, 135, 27)),
+        3
+    );
+    app.config.ui.subscriptions_strip = "off".into();
+    assert_eq!(
+        yute::ui::subscription_strip::height(&app, ratatui::layout::Rect::new(0, 0, 135, 27)),
+        0
+    );
+}
+
+#[test]
+fn help_redesign_renders_tabs_registry_and_account_header_at_target_sizes() {
+    use std::collections::BTreeSet;
+    use yute::app::Screen;
+    let mut app = create_mock_app();
+    app.transition(Screen::Help, true);
+    app.help_tab = 1;
+    let registry = yute::keymap::binding_registry();
+    let rows = yute::ui::help::rows(&app);
+    let help_pairs = rows
+        .iter()
+        .map(|row| (row.key.clone(), row.description.clone()))
+        .collect::<BTreeSet<_>>();
+    for binding in &registry {
+        assert!(
+            help_pairs.contains(&(binding.key.clone(), binding.description.to_string())),
+            "missing bound key from Help: {}",
+            binding.key
+        );
+    }
+    assert_eq!(
+        help_pairs.len(),
+        registry
+            .iter()
+            .map(|b| (b.key.clone(), b.description.to_string()))
+            .collect::<BTreeSet<_>>()
+            .len()
+    );
+
+    app.help_tab = 2;
+    assert_eq!(
+        yute::ui::help::rows(&app).len(),
+        yute::commands::REGISTRY.len()
+    );
+    for (w, h) in [(80, 24), (135, 32), (200, 50)] {
+        app.help_tab = 0;
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let text = buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("Context"));
+        assert!(text.contains("All keys"));
+        assert!(text.contains("Commands"));
+        assert!(text.contains("Search"));
+        assert!(
+            text.contains("Anonymous"),
+            "global account header must remain visible"
+        );
+        assert!(!text.contains("ChannelView"));
+        assert!(!text.contains("? help"));
+        assert!(text.contains("Esc close"));
+    }
+}
+
+#[test]
+fn help_filter_is_live_and_case_insensitive() {
+    use yute::app::Screen;
+    let mut app = create_mock_app();
+    app.transition(Screen::Help, true);
+    app.help_tab = 1;
+    app.help_filter = "queue".into();
+    let rows = yute::ui::help::rows(&app);
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| {
+        format!("{} {} {}", row.group, row.key, row.description)
+            .to_lowercase()
+            .contains("queue")
+    }));
+}
+
+#[test]
+fn keyboard_reference_matches_registry() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keys.md");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        yute::keymap::markdown_reference()
+    );
 }
