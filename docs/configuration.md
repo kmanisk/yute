@@ -36,6 +36,10 @@ quit = "" # other-route normal-mode quit binding; Home q has its safety rule abo
 [playback]
 max_resolution = "1080p"
 network_engine = "auto" # auto, mpv, proxy
+enhanced_bitrate = true # default for direct MPV
+prefer_original_audio = true
+audio_only = false # opt-in, next ordinary direct playback
+remember_channel_speed = true
 stream_cache_seconds = 60 # 90/120 are available for more read-ahead
 ```
 
@@ -48,17 +52,90 @@ Playback preferences include `default_quality`, `max_resolution`,
 `preferred_codec = "auto|av1|vp9|h264"`, and
 `preferred_audio_codec = "auto|opus|aac"`. Automatic resolution respects the lower
 of the default and maximum quality, then the preferred codec with a compatible
-fallback. `audio_language` and `subtitle_language` accept MPV language lists or
+fallback. `enhanced_bitrate = true` (or `:set enhanced-bitrate on`) instead
+ranks exposed formats by language preference, resolution, frame rate, then
+bitrate using the existing yt-dlp hook. It overrides video codec preference
+but retains the resolution ceiling and audio codec preference. Manual
+selectors are unchanged. The setting applies when the next video is opened;
+explicit proxy transport retains its own selection policy. A higher bitrate does not
+guarantee improved visual quality across codecs or access to restricted
+formats. Watch displays the measured MPV video/audio bitrates when available.
+`audio_language` and `subtitle_language` accept MPV language lists or
 `"auto"`. Changes to an already running MPV process require restarting playback.
 `:play-select` and `:audio` select actual streams for one playback; an explicit
 format selection does not permanently enable audio-only mode.
+`:audio-only on` saves an audio-only preference for subsequent ordinary direct
+MPV playback, preferring separate audio representations and disabling video
+decoding. A combined format is a bounded fallback where no audio-only stream
+is exposed. `:audio-only off` restores video playback. Explicit manual format
+selection and forced proxy retain their existing policies.
+`:repeat on|off` controls whole-video looping and `:ab-loop 30 60` or
+`:ab-loop 1:20 2:30` repeats a bounded section. `:ab-loop off` clears it.
+Endpoints must be ordered and within the known media duration. Both modes reset
+on opening another video; MPV owns the actual looping, not a Yute polling task.
 
-`network_engine = "auto"` starts ordinary YouTube VODs on Yute's loopback
-finite-range transport immediately. Live/upcoming and Local media stay on direct
-MPV. When yt-dlp's preferred VOD representation is manifest-only, Yute selects a
-finite HTTP representation at the same resolution and prefers the same codec. If
-that range path still fails to load, Auto retries that media once through direct
-MPV. `mpv` forces direct transport and `proxy` forces finite ranges. The proxy
+Original audio is preferred when yt-dlp exposes original-language metadata and
+the audio-language setting is automatic. Unknown metadata uses normal fallback.
+Use `:set original-audio off` to disable the explicit original-track filter.
+`:speed 1.5` and Yute's speed shortcuts remember the speed per known channel
+in local configuration (up to 256 entries); 1.0 removes the override.
+`:set remember-channel-speed off` disables this preference. Changes made
+directly inside MPV are not persisted by Yute.
+`:chapter next`, `:chapter prev` and `:chapter 3` navigate chapters; the
+description marks the active chapter, with MPV chapters as a fallback.
+Watch reports hardware decoding and dropped frames when MPV supplies them.
+Direct YouTube playback attempts one fresh resolution on an expired stalled
+stream or qualifying playback error, retaining the selected video and position.
+`:dearrow` optionally requests community branding for the selected video
+(or current Watch video) using a four-character SHA-256 prefix. Its thumbnail
+request sends the public video ID and timestamp to DeArrow; no credentials
+are sent. Untrusted submissions are ignored, and unavailable or mismatched
+thumbnail frames fall back to YouTube artwork. No feed-wide background requests.
+The replacement is session-local; refreshing the feed restores its originals.
+
+### Local playback state and optional controls
+
+Per-account playback state is stored atomically under
+`$XDG_STATE_HOME/yute/playback-<account-digest>.json` (or
+`~/.local/state/yute/`). The queue and resume map are each limited to 512
+entries, with a 4 MiB file limit. Positions are checkpointed at most every
+30 seconds during playback, on queue changes and before switching/stopping/
+quitting; rewinding before 10 seconds clears an existing resume position.
+Completed media clears its position; live media is not recorded. Invalid
+telemetry does not erase valid saved progress. Queue updates are coalesced. Unreadable state is preserved rather
+than overwritten. Queue repeat and shuffle are explicit commands:
+`:queue repeat on|off`, `:queue shuffle`. With autoplay enabled, actual
+MPV end-of-file advances the queue. Manual and automatic next actions keep
+the head item until the player accepts the launch; upcoming and members-only
+items remain available for retry or removal. Asynchronous stream failures
+after launch acceptance can still consume the item.
+
+`:subtitles list` shows MPV's loaded subtitle tracks, including language,
+title and selected status; `:subtitles <track-id>`, `:subtitles next` and
+`:subtitles off` control the current media. This does not download extra
+caption tracks or guarantee a remote video supplies captions.
+
+`:sponsorblock on|off` opts into sponsor-only skipping for the current
+session (off by default). It sends the public video ID to SponsorBlock once
+per selected video, bounds the response, cancels obsolete requests and skips
+only valid segments in the current media. Network failure leaves ordinary
+playback unchanged. No additional scripts or polling worker are required.
+
+`:sleep <minutes>` (1–1440) schedules a single stop deadline; `:sleep off`
+cancels it. The timer is session-local.
+
+Launch `yute --private` for a temporary guest profile with isolated HOME,
+XDG config/data/state/cache directories, no normal account hydration, no
+saved playback/history, no sign-in or downloads, and no watchtime tracking.
+The temporary profile is removed on ordinary exit. SponsorBlock is disabled
+in private mode. This is local profile isolation, not network anonymity;
+external applications, YouTube/network operators, system logs or an abrupt
+process kill can leave traces.
+
+`network_engine = "auto"` and `"mpv"` use direct MPV transport. The
+experimental `"proxy"` option explicitly selects finite-range transport and
+validates media identities and byte ranges. Earlier proxy-first performance
+measurements describe the previous policy. The proxy
 binds only to loopback, resolves anonymously with yt-dlp, never receives Yute
 OAuth/cookies and terminates with the playback session. See
 [playback-network.md](playback-network.md) for the seek harness and measurements.

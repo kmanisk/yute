@@ -19,7 +19,7 @@ impl DiskCache {
 
         Self {
             base_dir,
-            max_bytes: max_mb * 1024 * 1024,
+            max_bytes: max_mb.saturating_mul(1024 * 1024),
             pruning: Default::default(),
         }
     }
@@ -29,7 +29,7 @@ impl DiskCache {
         let _ = fs::create_dir_all(base_dir.join("feeds"));
         Self {
             base_dir,
-            max_bytes: max_mb * 1024 * 1024,
+            max_bytes: max_mb.saturating_mul(1024 * 1024),
             pruning: Default::default(),
         }
     }
@@ -113,7 +113,7 @@ impl DiskCache {
             for entry in entries {
                 let entry = entry?;
                 let path = entry.path();
-                if path.is_file()
+                if entry.file_type()?.is_file()
                     && matches!(
                         path.extension().and_then(|s| s.to_str()),
                         Some("jpg" | "cover")
@@ -122,7 +122,7 @@ impl DiskCache {
                     let meta = entry.metadata()?;
                     let bytes = meta.len();
                     let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                    total_bytes += bytes;
+                    total_bytes = total_bytes.saturating_add(bytes);
                     files.push((path, bytes, mtime));
                 }
             }
@@ -135,7 +135,11 @@ impl DiskCache {
                 if total_bytes <= self.max_bytes {
                     break;
                 }
-                let _ = fs::remove_file(&path);
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
                 total_bytes = total_bytes.saturating_sub(bytes);
             }
         }
@@ -148,14 +152,14 @@ impl DiskCache {
         if !feeds.exists() {
             return Ok(());
         }
-        let cutoff = SystemTime::now() - Duration::from_secs(max_age_days * 86400);
+        let max_age = Duration::from_secs(max_age_days.saturating_mul(86400));
         for entry in fs::read_dir(&feeds)? {
             let entry = entry?;
             let path = entry.path();
             if path.is_file() {
                 if let Ok(meta) = entry.metadata() {
                     if let Ok(mtime) = meta.modified() {
-                        if mtime < cutoff {
+                        if mtime.elapsed().is_ok_and(|age| age > max_age) {
                             let _ = fs::remove_file(path);
                         }
                     }
@@ -179,6 +183,31 @@ impl DiskCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extreme_cache_size_and_age_do_not_overflow() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = DiskCache::new_in(directory.path().to_owned(), u64::MAX);
+        let feed = cache.feeds_dir().join("recent.json");
+        fs::write(&feed, "{}").unwrap();
+        cache.prune_feeds(u64::MAX).unwrap();
+        assert!(feed.exists());
+        assert_eq!(cache.max_bytes, u64::MAX);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn thumbnail_pruning_ignores_symlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = DiskCache::new_in(directory.path().join("cache"), 1);
+        let external = directory.path().join("external.jpg");
+        fs::write(&external, vec![0; 2_000_000]).unwrap();
+        let link = cache.thumbs_dir().join("link.jpg");
+        std::os::unix::fs::symlink(&external, &link).unwrap();
+        cache.prune_thumbnails().unwrap();
+        assert!(link.is_symlink());
+        assert!(external.is_file());
+    }
+
     #[test]
     fn source_and_encoded_caches_share_access_order_and_size_budget() {
         let directory = tempfile::tempdir().unwrap();

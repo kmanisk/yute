@@ -353,6 +353,17 @@ pub fn compact_views(input: &str) -> String {
         .strip_suffix(" views")
         .or_else(|| input.strip_suffix(" view"))
         .unwrap_or(input);
+    // TV search uses localized English magnitudes rather than raw counts.
+    for (word, suffix) in [(" thousand", "K"), (" million", "M"), (" billion", "B")] {
+        if let Some(value) = number.strip_suffix(word) {
+            if value
+                .parse::<f64>()
+                .is_ok_and(|n| n.is_finite() && n >= 0.0)
+            {
+                return format!("{value}{suffix} views");
+            }
+        }
+    }
     if !number.chars().all(|c| c.is_ascii_digit() || c == ',') {
         return input.to_string();
     }
@@ -479,6 +490,9 @@ mod count_tests {
             ("1,200,000 views", "1.2M views"),
             ("378 views", "378 views"),
             ("3.5M views", "3.5M views"),
+            ("131 thousand views", "131K views"),
+            ("2.3 million views", "2.3M views"),
+            ("1 billion views", "1B views"),
             ("No views", "No views"),
         ] {
             assert_eq!(super::compact_views(input), expected);

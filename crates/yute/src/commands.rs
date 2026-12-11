@@ -22,6 +22,17 @@ pub enum Command {
     Next,
     Prev,
     Seek(f64, bool),
+    Speed(f64),
+    Chapter(String),
+    Repeat(bool),
+    AbLoop(Option<(f64, f64)>),
+    AudioOnly(bool),
+    Subtitles(String),
+    SponsorBlock(bool),
+    Sleep(Option<u16>),
+    QueueRepeat(bool),
+    QueueShuffle,
+    DeArrow,
     Volume(f64, bool),
     Mute,
     Quality(Option<String>),
@@ -209,8 +220,16 @@ fn set_command(args: &str) -> Result<Command, String> {
             "auto" | "keep" | "strip" => {}
             _ => return Err("emoji must be auto|keep|strip".into()),
         },
-        "sidebar-channels" | "start-anonymous" | "autoplay" | "history-sync" | "osd-bar"
-        | "user-mpv-config" | "search-remember" => match value {
+        "sidebar-channels"
+        | "start-anonymous"
+        | "autoplay"
+        | "history-sync"
+        | "osd-bar"
+        | "user-mpv-config"
+        | "search-remember"
+        | "enhanced-bitrate"
+        | "original-audio"
+        | "remember-channel-speed" => match value {
             "on" | "off" | "true" | "false" | "yes" | "no" => {}
             _ => return Err(format!("{key} must be on|off")),
         },
@@ -237,11 +256,72 @@ fn queue(args: &str) -> Result<Command, String> {
         "next" => Ok(Command::QueueAdd(true)),
         "remove" => Ok(Command::QueueRemove),
         "clear" => Ok(Command::QueueClear),
-        _ => Err("Usage: :queue [add|next|remove|clear]".into()),
+        "shuffle" => Ok(Command::QueueShuffle),
+        "repeat on" => Ok(Command::QueueRepeat(true)),
+        "repeat off" => Ok(Command::QueueRepeat(false)),
+        _ => Err("Usage: :queue [add|next|remove|clear|shuffle|repeat on|repeat off]".into()),
+    }
+}
+
+fn on_off(args: &str, command: fn(bool) -> Command) -> Result<Command, String> {
+    match args {
+        "on" => Ok(command(true)),
+        "off" => Ok(command(false)),
+        _ => Err("Expected on or off".into()),
+    }
+}
+
+fn ab_loop(args: &str) -> Result<Command, String> {
+    if args == "off" {
+        return Ok(Command::AbLoop(None));
+    }
+    let mut parts = args.split_whitespace();
+    let parse_time = |value: Option<&str>| -> Result<f64, String> {
+        match seek(value.unwrap_or(""))? {
+            Command::Seek(seconds, false) if seconds >= 0.0 => Ok(seconds),
+            _ => Err("Use absolute nonnegative timestamps".into()),
+        }
+    };
+    let start = parse_time(parts.next())?;
+    let end = parse_time(parts.next())?;
+    if parts.next().is_some() || end <= start {
+        return Err("Usage: :ab-loop <start> <end> (end must follow start) or :ab-loop off".into());
+    }
+    Ok(Command::AbLoop(Some((start, end))))
+}
+
+fn subtitles(args: &str) -> Result<Command, String> {
+    if matches!(args, "" | "list" | "off" | "next") || args.parse::<u64>().is_ok_and(|id| id > 0) {
+        Ok(Command::Subtitles(if args.is_empty() {
+            "list".into()
+        } else {
+            args.into()
+        }))
+    } else {
+        Err("Usage: :subtitles [list|off|next|track-id]".into())
+    }
+}
+
+fn sleep_timer(args: &str) -> Result<Command, String> {
+    if args == "off" {
+        return Ok(Command::Sleep(None));
+    }
+    match args.parse::<u16>() {
+        Ok(minutes @ 1..=1440) => Ok(Command::Sleep(Some(minutes))),
+        _ => Err("Usage: :sleep 1..1440 (minutes) or :sleep off".into()),
     }
 }
 
 pub static REGISTRY: &[Spec] = &[
+    Spec { name:"subtitles", aliases:&["subs-track"], usage:"subtitles [list|off|next|track-id]", description:"List or select available MPV subtitle tracks.", parse:subtitles },
+    Spec { name:"sponsorblock", aliases:&[], usage:"sponsorblock on|off", description:"Opt in to sponsor-segment skipping for this session; sends public video IDs to SponsorBlock.", parse:|a|on_off(a,Command::SponsorBlock) },
+    Spec { name:"sleep", aliases:&[], usage:"sleep <minutes>|off", description:"Stop playback after 1–1440 minutes, or cancel the timer.", parse:sleep_timer },
+    Spec { name:"repeat", aliases:&[], usage:"repeat on|off", description:"Repeat the current video until disabled or a different video is opened.", parse:|a| on_off(a,Command::Repeat) },
+    Spec { name:"ab-loop", aliases:&[], usage:"ab-loop <start> <end>|off", description:"Repeat a section using seconds or mm:ss timestamps.", parse:ab_loop },
+    Spec { name:"audio-only", aliases:&[], usage:"audio-only on|off", description:"Prefer audio-only streams on subsequent direct MPV playback.", parse:|a| on_off(a,Command::AudioOnly) },
+    Spec { name:"speed", aliases:&[], usage:"speed <0.25..4>", description:"Set playback speed and remember it for this channel.", parse:|a| { let v=finite_number(a)?; if (0.25..=4.0).contains(&v) { Ok(Command::Speed(v)) } else { Err("Speed must be 0.25..4".into()) } } },
+    Spec { name:"chapter", aliases:&[], usage:"chapter next|prev|<number>", description:"Jump to a chapter (one-based number).", parse:|a| if matches!(a,"next"|"prev") || a.parse::<usize>().is_ok_and(|n| n>0) { Ok(Command::Chapter(a.into())) } else { Err("Usage: :chapter next|prev|<number>".into()) } },
+    Spec { name:"dearrow", aliases:&[], usage:"dearrow", description:"Request optional community title and thumbnail for the selected video; sends its ID hash to DeArrow.", parse:|a| no_args(a,Command::DeArrow) },
     Spec { name:"play-select", aliases:&[], usage:"play-select", description:"Choose available video or audio streams for the selected video.", parse:|a| if a.is_empty() {Ok(Command::PlaySelect)} else {Err("Usage: :play-select".into())} },
     Spec { name:"audio", aliases:&[], usage:"audio", description:"Choose original audio streams for this playback only.", parse:|a| if a.is_empty() {Ok(Command::Audio)} else {Err("Usage: :audio".into())} },
     Spec { name:"quality", aliases:&[], usage:"quality [480p|720p|1080p|1440p|2160p|best]", description:"Show quality or reload the active stream at its current position with a new limit.", parse:|a| match a { "" => Ok(Command::Quality(None)), "480"|"480p"|"720"|"720p"|"1080"|"1080p"|"1440"|"1440p"|"2160"|"2160p"|"4k"|"best" => Ok(Command::Quality(Some(if a=="4k" {"2160p".into()} else if a.chars().all(|c|c.is_ascii_digit()) {format!("{a}p")} else {a.into()}))), _=> Err("Usage: :quality 480p|720p|1080p|1440p|2160p|best".into()) } },
@@ -251,7 +331,7 @@ pub static REGISTRY: &[Spec] = &[
     Spec { name:"watch-later", aliases:&["wl"], usage:"watch-later", description:"Open YouTube Watch Later. Mutations are unavailable.", parse:|a| library(a,Screen::WatchLater) },
     Spec { name:"liked", aliases:&[], usage:"liked", description:"Open liked videos.", parse:|a| no_args(a,Command::Navigate(Screen::Liked)) },
     Spec { name:"playlists", aliases:&[], usage:"playlists", description:"Open your library playlists.", parse:|a| no_args(a,Command::Navigate(Screen::Playlists)) },
-    Spec { name:"queue", aliases:&[], usage:"queue [add|next|remove|clear]", description:"Open the local queue; add selected video, prepend it, remove selected queue entry, or clear. Example: :queue add", parse:queue },
+    Spec { name:"queue", aliases:&[], usage:"queue [add|next|remove|clear|shuffle|repeat on|repeat off]", description:"Open, modify, shuffle or repeat the local playback queue.", parse:queue },
     Spec { name:"local", aliases:&[], usage:"local", description:"Browse configured local videos.", parse:|a| no_args(a,Command::Navigate(Screen::LocalVideos)) },
     Spec { name:"settings", aliases:&["config"], usage:"settings", description:"Open settings.", parse:|a| no_args(a,Command::Navigate(Screen::Settings)) },
     Spec { name:"account", aliases:&["accounts", "acc", "a"], usage:"account [name|index|add|remove <name>|anon|whoami]", description:"Switch accounts, add a TV login, remove a saved account, or inspect the active session.", parse:|a| Ok(Command::Account(a.into())) },
@@ -332,7 +412,21 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
     let input = input.trim_start();
     let subcommands: &[(&str, &[&str])] = &[
         ("account", &["add", "remove", "anon", "whoami"]),
-        ("queue", &["add", "next", "remove", "clear"]),
+        (
+            "queue",
+            &[
+                "add",
+                "next",
+                "remove",
+                "clear",
+                "shuffle",
+                "repeat on",
+                "repeat off",
+            ],
+        ),
+        ("subtitles", &["list", "off", "next"]),
+        ("sponsorblock", &["on", "off"]),
+        ("sleep", &["off"]),
         ("comment", &["new", "reply", "delete", "like", "dislike"]),
         (
             "filter",
@@ -368,6 +462,9 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
                 "codec",
                 "network-engine",
                 "audio-codec",
+                "enhanced-bitrate",
+                "original-audio",
+                "remember-channel-speed",
                 "hwdec",
                 "audio-language",
                 "subtitle-language",
@@ -418,6 +515,13 @@ pub fn completions_with_accounts(input: &str, accounts: &[String]) -> Vec<String
         ("set autoplay", &["on", "off"]),
         ("set history-sync", &["on", "off"]),
         ("set search-remember", &["on", "off"]),
+        ("set enhanced-bitrate", &["on", "off"]),
+        ("set original-audio", &["on", "off"]),
+        ("set remember-channel-speed", &["on", "off"]),
+        ("chapter", &["next", "prev"]),
+        ("repeat", &["on", "off"]),
+        ("ab-loop", &["off"]),
+        ("audio-only", &["on", "off"]),
         ("history clear", &["search", "command", "all"]),
         ("set osd-bar", &["on", "off"]),
         ("set user-mpv-config", &["on", "off"]),

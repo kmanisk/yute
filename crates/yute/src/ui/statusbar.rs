@@ -63,6 +63,10 @@ pub fn render_statusbar(f: &mut Frame, app: &App, area: Rect) {
     };
     let state = if let Some(error) = &app.feed_error {
         error.as_str()
+    } else if app.screen == crate::app::Screen::Search && app.is_loading {
+        "Searching…"
+    } else if app.screen == crate::app::Screen::Search && app.is_loading_more {
+        "Finding more results…"
     } else if app.is_loading_more {
         "Loading more…"
     } else if app.is_loading && !app.items.is_empty() {
@@ -74,15 +78,22 @@ pub fn render_statusbar(f: &mut Frame, app: &App, area: Rect) {
     } else {
         &app.status_text
     };
-    let status = if state.is_empty() {
-        "? help".into()
+    let hints = if app.screen == crate::app::Screen::Search {
+        "/ search · f filters · v view · ? help"
+    } else if matches!(app.focus, Focus::Sidebar) {
+        "j/k move · Enter open · b close · ? help"
     } else {
-        format!("{state} · ? help")
+        "/ search · b sidebar · ? help"
+    };
+    let status = if state.is_empty() {
+        hints.into()
+    } else {
+        format!("{state} · {hints}")
     };
     let right = status.as_str();
     let right = super::text::truncate_str(right, area.width.saturating_sub(2) as usize);
     let right_width = right.width().min(area.width.saturating_sub(2) as usize) as u16;
-    let left_width = if right == "? help" {
+    let left_width = if state.is_empty() {
         area.width.saturating_sub(right_width + 2)
     } else {
         (left.width() as u16).min(area.width / 2)

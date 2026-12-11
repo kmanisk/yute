@@ -192,3 +192,11 @@ This is fixture evidence for Foot/Sixel only, not validation of every protocol.
 - [ ] Confirm the account avatar/name has space before the terminal's right edge.
 
 Compatibility regression `BCZGUDZgT1I`: yt-dlp selected manifest-only 1080p VP9 `616` plus finite Opus `251`. The proxy finite-format fallback selected direct 1080p VP9 `248` for video. At a 60-second target, forced Proxy and Auto both completed start/60%/20%/90%/10%; first healthy playback after seeks was about 0.5–0.75 seconds.
+
+## 0.1.0 release baseline (RC9)
+
+The first Linux x86-64 release uses the RC9 optimized TUI build. Validation: formatting, strict core/TUI Clippy, workspace check and 298 workspace tests passed (seven opt-in tests ignored). The repaint test requires a pseudo-terminal; run the suite using `script -qec 'stty cols 160 rows 40; cargo test --locked --workspace' /dev/null`.
+
+Isolated real MPV fixtures verified queue persistence and EOF advancement, resume after relaunch, rewind clearing old progress, subtitle selection, one-minute sleep without queue advancement, temporary private-profile isolation and terminal restoration on exit/signals. The release executable was built with `cargo build --locked --release -p yute`. No new dependencies or background services were introduced in the RC9 pass.
+
+Remaining limitations: remote SponsorBlock skip and remote subtitle availability, real authenticated-account switching, asynchronous playback failure after queue launch acceptance, full release-mode test suite and extended playback performance are not qualified.

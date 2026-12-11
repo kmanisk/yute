@@ -4,6 +4,7 @@ pub mod mpvconf;
 pub mod network;
 pub mod proxy;
 pub mod queue;
+pub mod session;
 pub mod tracking;
 pub mod traits;
 
@@ -19,10 +20,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 
-fn prefer_proxy_for_video(engine: network::Engine, video: &VideoCard, local: bool) -> bool {
-    engine == network::Engine::Auto
-        && !local
-        && video.live == crate::backend::models::LiveState::None
+// Direct MPV owns stream pairing in automatic mode. The custom
+// finite-range proxy remains explicit opt-in until real-media identity
+// qualification is complete.
+fn effective_engine(engine: network::Engine) -> network::Engine {
+    match engine {
+        network::Engine::Auto => network::Engine::Mpv,
+        explicit => explicit,
+    }
 }
 
 pub struct Player {
@@ -39,6 +44,8 @@ pub struct Player {
     diagnostic: bool,
     network_engine: network::Engine,
     prefer_proxy_initial: bool,
+    enhanced_sort: Option<&'static str>,
+    audio_only: bool,
 }
 
 impl Player {
@@ -60,6 +67,8 @@ impl Player {
             diagnostic: false,
             network_engine: network::Engine::Auto,
             prefer_proxy_initial: false,
+            enhanced_sort: None,
+            audio_only: false,
         }
     }
 
@@ -83,14 +92,41 @@ impl Player {
         self.current_video.as_ref().map(|v| v.id.as_str())
     }
 
+    /// Status must belong to the selected media before it can update local
+    /// progress, advance a queue, or apply sponsor segments.
+    pub fn status_matches_video(&self) -> bool {
+        let Some(id) = self.current_video_id() else {
+            return false;
+        };
+        let Some(source) = self.status.loaded_source.as_deref() else {
+            return false;
+        };
+        if id.starts_with('/') || id.starts_with('.') {
+            source == id
+        } else {
+            source.strip_prefix("https://www.youtube.com/watch?v=") == Some(id)
+        }
+    }
+
     pub fn play_video(&mut self, video: VideoCard, cfg: &Config) -> Result<()> {
         let engine = network::Engine::parse(&cfg.playback.network_engine)?;
         let local = video.id.starts_with('/') || video.id.starts_with('.');
-        let prefer_proxy_initial = prefer_proxy_for_video(engine, &video, local);
-        if self.network_engine != engine || self.prefer_proxy_initial != prefer_proxy_initial {
+        let prefer_proxy_initial = false;
+        let enhanced_sort = cfg.playback.enhanced_format_sort();
+        let audio_only = cfg.playback.audio_only_enabled();
+        if !local && diagnostics::video_id(&video.id)? != video.id {
+            anyhow::bail!("Expected a canonical YouTube video ID");
+        }
+        if self.network_engine != engine
+            || self.prefer_proxy_initial != prefer_proxy_initial
+            || self.enhanced_sort != enhanced_sort
+            || self.audio_only != audio_only
+        {
             self.stop();
             self.network_engine = engine;
             self.prefer_proxy_initial = prefer_proxy_initial;
+            self.enhanced_sort = enhanced_sort;
+            self.audio_only = audio_only;
         }
         self.poll_updates();
         let target_url = if local {
@@ -109,11 +145,21 @@ impl Player {
         // If window player is already running, switch video via IPC loadfile replace
         if self.is_alive() {
             if let Some(ref ipc) = self.ipc {
+                // Per-video loops never leak into the next selection.
+                for name in ["loop-file", "ab-loop-a", "ab-loop-b"] {
+                    let _ = ipc.send(IpcCommand::SetProperty(name, serde_json::json!("no")));
+                }
                 // Reset on every play: one explicit audio/format choice is not a mode.
                 let _ = ipc.send(IpcCommand::SetProperty(
                     "ytdl-format",
                     serde_json::json!(cfg.playback.resolved_ytdl_format()),
                 ));
+                let speed = cfg.playback.channel_speed(
+                    self.current_video
+                        .as_ref()
+                        .and_then(|v| v.channel_id.as_deref()),
+                );
+                let _ = ipc.send(IpcCommand::SetSpeed(speed));
                 if ipc
                     .send(IpcCommand::LoadFileWithStart(
                         target_url.clone(),
@@ -122,6 +168,9 @@ impl Player {
                     .is_ok()
                 {
                     self.status.file_loaded = false;
+                    self.status.eof_reached = false;
+                    self.status.loaded_source = None;
+                    self.status.subtitle_tracks.clear();
                     self.status.time_pos = resume_sec.unwrap_or(0) as f64;
                     self.status.duration = 0.0;
                     self.status.cache_duration = 0.0;
@@ -159,15 +208,40 @@ impl Player {
         cmd.arg(format!("--input-ipc-server={}", sock_path.display()))
             .arg("--no-terminal")
             .arg("--no-input-terminal")
-            .arg("--force-window=yes")
+            .arg(if self.audio_only {
+                "--force-window=no"
+            } else {
+                "--force-window=yes"
+            })
+            .arg(if self.audio_only {
+                "--vid=no"
+            } else {
+                "--vid=auto"
+            })
+            .arg("--loop-file=no")
+            .arg("--ab-loop-a=no")
+            .arg("--ab-loop-b=no")
             .arg("--idle=yes")
             .arg("--keep-open=yes")
+            .arg(format!(
+                "--speed={}",
+                cfg.playback.channel_speed(
+                    self.current_video
+                        .as_ref()
+                        .and_then(|v| v.channel_id.as_deref())
+                )
+            ))
             .arg(format!(
                 "--ytdl-format={}",
                 cfg.playback.resolved_ytdl_format()
             ))
             .arg("--ytdl=yes")
             .arg("--ytdl-raw-options-append=no-playlist=");
+
+        if let Some(sort) = self.enhanced_sort {
+            cmd.arg(format!("--ytdl-raw-options-append=format-sort={sort}"))
+                .arg("--ytdl-raw-options-append=format-sort-force=");
+        }
 
         if cfg.playback.audio_language != "auto" {
             cmd.arg(format!("--alang={}", cfg.playback.audio_language));
@@ -276,7 +350,7 @@ impl Player {
             sock_path,
             self.tx_status.clone(),
             Arc::clone(&self.is_playing),
-            self.network_engine,
+            effective_engine(self.network_engine),
             self.prefer_proxy_initial,
         )?;
         ipc.send(IpcCommand::SetProperty(
@@ -339,6 +413,9 @@ impl Player {
         }
         self.current_video = None;
         self.status.file_loaded = false;
+        self.status.eof_reached = false;
+        self.status.loaded_source = None;
+        self.status.subtitle_tracks.clear();
         self.status.time_pos = 0.0;
         self.status.paused = true;
     }

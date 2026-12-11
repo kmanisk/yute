@@ -1,14 +1,10 @@
 #![allow(dead_code)]
 
+mod terminal_session;
+
 use clap::{Parser, Subcommand};
-use crossterm::event::{
-    Event, KeyCode, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
-};
-use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
-};
-use crossterm::{execute, SynchronizedUpdate};
+use crossterm::event::{Event, KeyCode};
+use crossterm::SynchronizedUpdate;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::stdout;
@@ -43,6 +39,10 @@ struct Cli {
     /// Maximum video resolution for this session (also available as :quality).
     #[arg(long, value_parser=["480p","720p","1080p","1440p","2160p","best"])]
     quality: Option<String>,
+
+    /// Use an isolated temporary guest profile; no saved accounts or history.
+    #[arg(long)]
+    private: bool,
 
     /// Enable verbose file logging
     #[arg(long)]
@@ -81,20 +81,42 @@ enum Commands {
 }
 
 fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let _private_profile = if cli.private {
+        anyhow::ensure!(
+            cli.command.is_none() && cli.dump_raw.is_none() && !cli.log,
+            "--private is for interactive browsing only"
+        );
+        let profile = yute_core::player::session::private_profile()?;
+        // Before starting the runtime or any worker. All Yute and subprocess
+        // home-relative paths are isolated, including legacy config and MPV.
+        std::env::set_var("HOME", profile.path());
+        for (name, subdir) in [
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_DATA_HOME", "data"),
+        ] {
+            std::env::set_var(name, profile.path().join(subdir));
+        }
+        std::env::set_var("YUTE_TRACE", "0");
+        Some(profile)
+    } else {
+        None
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(run());
+    let result = runtime.block_on(run(cli));
     // An OS keyring may be waiting for a desktop unlock prompt. Quitting must
     // not wait indefinitely for a non-cancellable blocking credential call.
     runtime.shutdown_timeout(Duration::from_millis(100));
     result
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run(cli: Cli) -> anyhow::Result<()> {
     yute_core::trace::start();
     init_performance_trace()?;
-    let cli = Cli::parse();
 
     if let Some(Commands::Doctor {
         seek_test,
@@ -167,6 +189,14 @@ async fn run() -> anyhow::Result<()> {
     }
 
     let mut config = Config::load();
+    if cli.private {
+        config.backend.auth = "guest".into();
+        config.general.start_anonymous = true;
+        config.general.stop_mpv_on_quit = true;
+        config.playback.mark_watched = false;
+        config.playback.use_user_mpv_config = false;
+        config.search.remember = false;
+    }
     if let Some(quality) = cli.quality {
         config.playback.max_resolution = quality;
     }
@@ -174,46 +204,31 @@ async fn run() -> anyhow::Result<()> {
     // No stdin query before first paint; cached font and terminal hints are enough.
     let picker = yute::terminal::initial_picker(&config.general.graphics);
 
-    // Request unambiguous terminal key events
-    enable_raw_mode()?;
-    let mut out = stdout();
-    let _ = execute!(
-        out,
-        EnterAlternateScreen,
-        crossterm::event::EnableFocusChange,
-        crossterm::cursor::Hide,
-        PushKeyboardEnhancementFlags(
-            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
-        )
-    );
-    let term_backend = CrosstermBackend::new(out);
-    let mut terminal = Terminal::new(term_backend)?;
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut hangup = signal(SignalKind::hangup())?;
 
-    // Setup panic hook to cleanly restore terminal
-    let orig_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic_info| {
-        yute::terminal::stop_notifications();
-        let _ = execute!(
-            stdout(),
-            crossterm::event::DisableFocusChange,
-            crossterm::terminal::EndSynchronizedUpdate,
-            PopKeyboardEnhancementFlags,
-            LeaveAlternateScreen,
-            crossterm::cursor::Show
-        );
-        let _ = disable_raw_mode();
-        orig_hook(panic_info);
-    }));
+    let session = terminal_session::enter()?;
+    let term_backend = CrosstermBackend::new(stdout());
+    let mut terminal = Terminal::new(term_backend)?;
 
     let mut app = App::new(config, picker);
     let (tx_event, mut rx_event) = channel::<AppEvent>(64);
 
-    hydrate_accounts(&mut app, tx_event.clone());
+    app.private_session = cli.private;
+    if app.private_session {
+        app.account_name = "Private".into();
+        app.account_initial = "P".into();
+        app.credentials_loaded = true;
+    } else {
+        app.load_playback_state();
+        hydrate_accounts(&mut app, tx_event.clone());
+        tokio::task::spawn_blocking(|| {
+            let _ = yute_core::config::migrate_legacy_config();
+        });
+    }
     tokio::spawn(yute_core::http::prewarm());
-    tokio::task::spawn_blocking(|| {
-        let _ = yute_core::config::migrate_legacy_config();
-    });
     let size_tx = tx_event.clone();
     tokio::spawn(async move {
         if let Some((width, height)) = yute::terminal::cell_size().await {
@@ -365,33 +380,45 @@ async fn run() -> anyhow::Result<()> {
             dirty = false;
         }
 
+        let sleep_deadline = app.sleep_deadline;
         tokio::select! {
+            _ = async {
+                if let Some(deadline) = sleep_deadline {
+                    tokio::time::sleep_until(deadline.into()).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if sleep_deadline.is_some() => { dirty |= app.expire_sleep_timer(); }
             _ = thumbnail_ready.notified() => {dirty |= app.thumbs.poll_loaded();}
             _ = ticker.tick(), if app.needs_tick() || keymap.has_pending() => {
                 dirty |= app.tick();
+                dirty |= advance_queue_at_eof(&mut app, tx_event.clone());
                 let hint = keymap.which_key_visible();
                 if hint != app.which_key { app.which_key = hint; dirty = true; }
             }
 
+            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break,
+            _ = hangup.recv() => break,
+
             event_opt = reader.recv() => {
-                if let Some(Ok(event)) = event_opt {
-                    match event {
-                        Event::Key(key) => {
-                            if key.kind != crossterm::event::KeyEventKind::Press {
-                                continue;
-                            }
-                            handle_key_event(&mut app, &mut keymap, key, tx_event.clone()).await;
-                            dirty = true;
-                            maybe_continue_feed(&mut app, tx_event.clone());
+                let event = event_opt.ok_or_else(|| anyhow::anyhow!("Terminal input channel closed"))??;
+                match event {
+                    Event::Key(key) => {
+                        if key.kind != crossterm::event::KeyEventKind::Press {
+                            continue;
                         }
-                        Event::Resize(_, _) | Event::FocusGained => {
-                            if event == Event::FocusGained {yute::terminal::query();}
-                            refresh_terminal_cells(&mut app).await;
-                            graphics_layout.clear();
-                            dirty = true;
-                        }
-                        _ => {}
+                        handle_key_event(&mut app, &mut keymap, key, tx_event.clone()).await;
+                        dirty = true;
+                        maybe_continue_feed(&mut app, tx_event.clone());
                     }
+                    Event::Resize(_, _) | Event::FocusGained => {
+                        if event == Event::FocusGained {yute::terminal::query();}
+                        refresh_terminal_cells(&mut app).await;
+                        graphics_layout.clear();
+                        dirty = true;
+                    }
+                    _ => {}
                 }
             }
 
@@ -406,19 +433,13 @@ async fn run() -> anyhow::Result<()> {
     }
 
     // Clean exit
-    if app.config.general.stop_mpv_on_quit {
+    app.checkpoint_playback(true);
+    if app.private_session || app.config.general.stop_mpv_on_quit {
         app.player.stop();
     }
     let _ = app.thumbs.cache().prune_thumbnails();
     let _ = app.thumbs.cache().prune_feeds(3);
-    yute::terminal::stop_notifications();
-    let _ = execute!(
-        stdout(),
-        crossterm::event::DisableFocusChange,
-        PopKeyboardEnhancementFlags
-    );
-    disable_raw_mode()?;
-    execute!(stdout(), LeaveAlternateScreen, crossterm::cursor::Show)?;
+    session.finish()?;
 
     Ok(())
 }
@@ -497,7 +518,7 @@ fn init_performance_trace() -> anyhow::Result<()> {
 }
 
 fn hydrate_accounts(app: &mut App, tx: Sender<AppEvent>) {
-    if app.credentials_pending {
+    if app.private_session || app.credentials_pending {
         return;
     }
     app.credentials_pending = true;
@@ -948,7 +969,8 @@ async fn handle_key_event(
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Esc => {
-                app.focus = Focus::Content;
+                app.focus = app.search_origin;
+                app.search_origin = Focus::Content;
                 app.search_input.clear();
                 app.search_history.reset();
                 app.input_cursor = None;
@@ -975,9 +997,13 @@ async fn handle_key_event(
                 if !query.is_empty() {
                     app.search_history.record(&query);
                     persist_histories(app);
+                    let local_filter =
+                        app.screen == Screen::ChannelView && app.search_origin != Focus::Sidebar;
                     app.focus = Focus::Content;
+                    app.search_origin = Focus::Content;
                     app.search_input.clear();
-                    if app.screen == Screen::ChannelView {
+                    app.input_cursor = None;
+                    if local_filter {
                         app.filter_text = query.clone();
                         app.selected_index = 0;
                         app.scroll_row = 0;
@@ -1198,9 +1224,7 @@ async fn handle_key_event(
         return;
     }
     if action == Action::FocusSearch {
-        app.focus = Focus::SearchInput;
-        app.search_input.clear();
-        app.suggestion_index = None;
+        begin_search(app);
         return;
     }
     if app.screen == Screen::Settings
@@ -1470,11 +1494,7 @@ async fn handle_key_event(
                     ensure_screen_loaded(app, tx.clone());
                 }
                 Action::Quit | Action::ForceQuit => request_quit(app),
-                Action::FocusSearch => {
-                    app.search_input.clear();
-                    app.suggestion_index = None;
-                    app.focus = Focus::SearchInput;
-                }
+                Action::FocusSearch => begin_search(app),
                 _ => {}
             }
             return;
@@ -1639,11 +1659,7 @@ async fn handle_key_event(
                     switch_chip(app, tx.clone());
                 }
             }
-            Action::FocusSearch => {
-                app.search_input.clear();
-                app.suggestion_index = None;
-                app.focus = Focus::SearchInput;
-            }
+            Action::FocusSearch => begin_search(app),
             Action::Filter => {
                 set_content_filter(app, app.filter_kind.next(), tx.clone());
             }
@@ -1697,12 +1713,8 @@ async fn handle_key_event(
             Action::VolumeDown => {
                 app.player.send_command(IpcCommand::AdjustVolume(-5.0));
             }
-            Action::SpeedUp => {
-                app.player.send_command(IpcCommand::AdjustSpeed(0.25));
-            }
-            Action::SpeedDown => {
-                app.player.send_command(IpcCommand::AdjustSpeed(-0.25));
-            }
+            Action::SpeedUp => adjust_channel_speed(app, 0.25),
+            Action::SpeedDown => adjust_channel_speed(app, -0.25),
             Action::ToggleDescription => {
                 app.show_description = !app.show_description;
             }
@@ -1722,6 +1734,13 @@ async fn handle_key_event(
                 app.status_text = "Toggled Stats for Nerds overlay".to_string();
             }
             Action::StopPlayback => {
+                app.checkpoint_playback(true);
+                app.sponsor_generation = app.sponsor_generation.wrapping_add(1);
+                if let Some(task) = app.sponsor_request.take() {
+                    task.abort();
+                }
+                app.sponsor_tracker = None;
+                app.watch_tracker = None;
                 app.player.stop_playback();
             }
             Action::LikeVideo => {
@@ -2033,8 +2052,19 @@ fn handle_item_menu(app: &mut App, key: crossterm::event::KeyEvent, tx: Sender<A
             config.playback.ytdl_format = selector;
         }
         app.action_menu = None;
+        let mut video = video;
+        apply_local_resume(app, &mut video);
+        let id = video.id.clone();
         app.status_text = match app.player.play_video(video, &config) {
-            Ok(()) => "Starting external MPV with selected format".into(),
+            Ok(()) => {
+                app.watch_tracker = if app.private_session {
+                    None
+                } else {
+                    Some(yute_core::player::tracking::WatchTracker::new(&id))
+                };
+                request_sponsor_segments(app, tx.clone());
+                "Starting external MPV with selected format".into()
+            }
             Err(_) => "Could not start MPV; run yute doctor".into(),
         };
         return;
@@ -2180,6 +2210,10 @@ fn start_download_job(
     exact_height: Option<u32>,
     tx: Sender<AppEvent>,
 ) {
+    if app.private_session {
+        app.status_text = "Downloads are disabled in private browsing".into();
+        return;
+    }
     if matches!(card, Card::Channel(_)) {
         app.status_text = "Select a video or playlist to download".into();
         return;
@@ -2739,7 +2773,20 @@ fn focus_sidebar(app: &mut App) {
     persist_sidebar_state(app);
 }
 
+fn begin_search(app: &mut App) {
+    app.search_origin = app.focus;
+    app.focus = Focus::SearchInput;
+    app.search_input.clear();
+    app.suggestion_index = None;
+    app.search_history.reset();
+    app.input_cursor = None;
+}
+
 fn activate_sidebar_item(app: &mut App, tx: Sender<AppEvent>) {
+    // A resize or channel refresh can invalidate the previous cursor.
+    app.sidebar_index = app
+        .sidebar_index
+        .min(ui::sidebar::row_count(app).saturating_sub(1));
     if app.sidebar_index >= ui::sidebar::SIDEBAR_ITEMS.len() {
         if let Some(card) = app
             .subscribed_channels
@@ -2752,7 +2799,11 @@ fn activate_sidebar_item(app: &mut App, tx: Sender<AppEvent>) {
     }
 
     if let Some((_, screen, _)) = ui::sidebar::SIDEBAR_ITEMS.get(app.sidebar_index) {
-        navigate_to_screen(app, *screen, tx);
+        if *screen == Screen::Search {
+            begin_search(app);
+        } else {
+            navigate_to_screen(app, *screen, tx);
+        }
     }
 }
 
@@ -2914,12 +2965,113 @@ fn dispatch_open(app: &mut App, action: yute::actions::OpenAction, tx: Sender<Ap
     }
 }
 
+fn apply_local_resume(app: &mut App, video: &mut VideoCard) {
+    app.checkpoint_playback(true);
+    if video.live == yute::backend::models::LiveState::None {
+        if let Some(seconds) = app.playback_state.resume(&video.id) {
+            video.resume_time_sec = Some(seconds);
+            video.progress_pct = None;
+        }
+    }
+}
+
+fn request_sponsor_segments(app: &mut App, tx: Sender<AppEvent>) {
+    app.sponsor_generation = app.sponsor_generation.wrapping_add(1);
+    if let Some(task) = app.sponsor_request.take() {
+        task.abort();
+    }
+    app.sponsor_tracker = None;
+    if !app.sponsor_enabled || app.private_session {
+        return;
+    }
+    let Some(video) = app.player.current_video.as_ref() else {
+        return;
+    };
+    if video.live != yute::backend::models::LiveState::None
+        || yute_core::player::diagnostics::video_id(&video.id)
+            .ok()
+            .as_deref()
+            != Some(video.id.as_str())
+    {
+        return;
+    }
+    let id = video.id.clone();
+    let generation = app.sponsor_generation;
+    app.sponsor_request = Some(
+        tokio::spawn(async move {
+            let client = yute_core::backend::sponsorblock::SponsorBlockClient::new(
+                None,
+                Some(vec!["sponsor".into()]),
+            );
+            let result = client.fetch_segments(&id).await;
+            let _ = tx
+                .send(AppEvent::SponsorSegments(generation, id, result))
+                .await;
+        })
+        .abort_handle(),
+    );
+}
+
+fn advance_queue_at_eof(app: &mut App, tx: Sender<AppEvent>) -> bool {
+    if !app.player.status_matches_video() {
+        return false;
+    }
+    if !app.player.status.eof_reached {
+        if app.player.status.file_loaded {
+            app.eof_handled = false;
+        }
+        return false;
+    }
+    if app.eof_handled {
+        return false;
+    }
+    app.eof_handled = true;
+    app.checkpoint_playback(true);
+    if !app.config.playback.autoplay {
+        return false;
+    }
+    if app.player.queue.items().is_empty() {
+        return false;
+    }
+    play_queue_next(app, tx);
+    true
+}
+
+/// Consume or rotate the queue head only after the player accepts a launch.
+/// A blocked item remains available for retry or explicit removal.
+fn play_queue_next(app: &mut App, tx: Sender<AppEvent>) {
+    let Some(video) = app.player.queue.items().front().cloned() else {
+        app.status_text = "Queue is empty — use :queue add".into();
+        return;
+    };
+    match yute::actions::activation(&Card::Video(video)) {
+        yute::actions::OpenAction::Play(video) => {
+            if video.membership() == yute::backend::models::MembershipState::MembersOnly {
+                app.members_modal = Some(yute::app::MembersModal { video });
+                return;
+            }
+            if try_start_playback(app, video, tx) {
+                app.player.queue.pop_next();
+                sync_queue_view(app);
+                app.checkpoint_playback(true);
+            }
+        }
+        yute::actions::OpenAction::Unavailable(message) => app.status_text = message.into(),
+        _ => app.status_text = "Queue item is not playable".into(),
+    }
+}
+
 fn start_playback(app: &mut App, video: VideoCard, tx: Sender<AppEvent>) {
+    try_start_playback(app, video, tx);
+}
+
+fn try_start_playback(app: &mut App, mut video: VideoCard, tx: Sender<AppEvent>) -> bool {
+    apply_local_resume(app, &mut video);
     let id = video.id.clone();
     let previous = app.player.current_video.clone();
     if let Err(_error) = app.player.play_video(video, &app.config) {
         app.status_text = "Could not start MPV — check that mpv and yt-dlp are installed".into();
-        return;
+        return false;
     }
     if let Some(previous) = previous.filter(|v| v.id != id) {
         if app.playback_history.len() >= 50 {
@@ -2939,10 +3091,16 @@ fn start_playback(app: &mut App, video: VideoCard, tx: Sender<AppEvent>) {
     app.comment_draft = None;
     app.comment_input.clear();
     app.comment_posting = false;
-    app.watch_tracker = Some(yute_core::player::tracking::WatchTracker::new(&id));
+    app.watch_tracker = if app.private_session {
+        None
+    } else {
+        Some(yute_core::player::tracking::WatchTracker::new(&id))
+    };
+    request_sponsor_segments(app, tx.clone());
     app.set_screen(Screen::Watch);
     app.selected_index = 0;
     trigger_watch_fetch(app, tx, id);
+    true
 }
 
 fn fetch_channel(app: &mut App, tx: Sender<AppEvent>) {
@@ -3066,6 +3224,70 @@ fn execute_command(app: &mut App, tx: Sender<AppEvent>) {
 
 fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
     match event {
+        AppEvent::SponsorSegments(generation, id, result) => {
+            if generation != app.sponsor_generation
+                || !app.sponsor_enabled
+                || app.player.current_video_id() != Some(id.as_str())
+            {
+                return;
+            }
+            app.sponsor_request = None;
+            match result {
+                Ok(segments) => {
+                    let count = segments.len();
+                    app.sponsor_tracker = Some(
+                        yute_core::backend::sponsorblock::SponsorBlockTracker::new(&id, segments),
+                    );
+                    app.status_text = format!("SponsorBlock: {count} sponsor segments");
+                }
+                Err(_) => {
+                    app.status_text = "SponsorBlock unavailable; normal playback continues".into()
+                }
+            }
+        }
+        AppEvent::BrandingLoaded(generation, id, result) => {
+            app.dearrow_pending = false;
+            if generation != app.feed_generation {
+                return;
+            }
+            match result {
+                Ok(branding) => {
+                    if branding.title.is_none() && branding.thumbnail.is_none() {
+                        app.status_text = "DeArrow: no trusted community replacement".into();
+                        return;
+                    }
+                    let apply = |video: &mut VideoCard| {
+                        if video.id == id {
+                            if let Some(title) = &branding.title {
+                                video.title = title.clone();
+                            }
+                            if let Some(thumbnail) = &branding.thumbnail {
+                                video.thumb_url = thumbnail.clone();
+                            }
+                        }
+                    };
+                    for card in &mut app.items {
+                        if let Card::Video(video) = card {
+                            apply(video);
+                        }
+                    }
+                    if let Some(video) = &mut app.player.current_video {
+                        apply(video);
+                    }
+                    if let Some(watch) = &mut app.watch_data {
+                        apply(&mut watch.video);
+                        for card in &mut watch.up_next {
+                            if let Card::Video(video) = card {
+                                apply(video);
+                            }
+                        }
+                    }
+                    app.status_text =
+                        "DeArrow community branding · refresh restores originals".into();
+                }
+                Err(_) => app.status_text = "DeArrow unavailable · kept original metadata".into(),
+            }
+        }
         AppEvent::SubscribedChannels(generation, result) => {
             if generation
                 != app
@@ -3606,9 +3828,9 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
             }
         }
         AppEvent::FeedContinued(generation, screen, account, token, result) => {
-            let _ = account;
             if generation != app.feed_generation
                 || screen != app.screen
+                || account != app.account_handle
                 || app.continuation_token.as_deref() != Some(&token)
             {
                 return;
@@ -3617,6 +3839,11 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
             match result {
                 Ok(page) => {
                     let before = app.items.len();
+                    let visible_before = if screen == Screen::Search {
+                        app.filtered_count()
+                    } else {
+                        before
+                    };
                     let mut ids: std::collections::HashSet<String> =
                         app.items.iter().map(|c| c.id().to_string()).collect();
                     for card in page.items {
@@ -3625,6 +3852,16 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                         }
                     }
                     app.continuation_token = page.continuation.filter(|next| next != &token);
+                    if app.screen == Screen::Search {
+                        if app.filtered_count() == visible_before {
+                            app.autofill_pages = app.autofill_pages.saturating_add(1);
+                            if app.autofill_pages >= 3 && app.continuation_token.is_some() {
+                                app.continuation_failed = true;
+                            }
+                        } else {
+                            app.autofill_pages = 0;
+                        }
+                    }
                     if app.screen == Screen::Subscriptions {
                         if app.items.len() == before {
                             app.autofill_pages += 1;
@@ -3636,7 +3873,11 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                             app.autofill_pages = 0;
                         }
                     }
-                    app.status_text = format!("Loaded {} more items", app.items.len() - before);
+                    app.status_text = if app.screen == Screen::Search && app.continuation_failed {
+                        "No more matching results in pages checked · r retry".into()
+                    } else {
+                        format!("Loaded {} more items", app.items.len() - before)
+                    };
                 }
                 Err(error) => {
                     app.continuation_failed = true;
@@ -3927,12 +4168,16 @@ fn handle_app_event(app: &mut App, event: AppEvent, tx: Sender<AppEvent>) {
                     let next = accounts.current_context();
                     let changed = app.account_store.active_id() != accounts.active_id()
                         || app.auth.lock().unwrap().access_token != next.access_token;
+                    if changed {
+                        app.reset_playback_scope();
+                    }
                     app.accounts = accounts.profiles.clone();
                     app.active_account_index = accounts.active_index();
                     app.account_name = app.accounts[app.active_account_index].name.clone();
                     app.account_handle = app.accounts[app.active_account_index].handle.clone();
                     app.account_store = accounts;
                     if changed {
+                        app.load_playback_state();
                         app.auth.lock().unwrap().cancelled.cancel();
                         app.auth = Arc::new(std::sync::Mutex::new(next));
                         app.rebuild_backend();
@@ -4309,6 +4554,10 @@ fn ensure_screen_loaded(app: &mut App, tx: Sender<AppEvent>) {
 }
 
 fn trigger_oauth_device_flow(app: &mut App, tx: Sender<AppEvent>) {
+    if app.private_session {
+        app.status_text = "Sign-in is disabled in private browsing".into();
+        return;
+    }
     if let Some(old) = app.login_modal.take() {
         old.cancelled.cancel();
     }
@@ -5057,6 +5306,11 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
                 }
                 "start-anonymous" => app.config.general.start_anonymous = bool_value(&value),
                 "autoplay" => app.config.playback.autoplay = bool_value(&value),
+                "enhanced-bitrate" => app.config.playback.enhanced_bitrate = bool_value(&value),
+                "original-audio" => app.config.playback.prefer_original_audio = bool_value(&value),
+                "remember-channel-speed" => {
+                    app.config.playback.remember_channel_speed = bool_value(&value)
+                }
                 "history-sync" => app.config.playback.mark_watched = bool_value(&value),
                 "search-remember" => {
                     app.config.search.remember = bool_value(&value);
@@ -5283,18 +5537,17 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
         Command::Pause => send_player_command(app, IpcCommand::Pause),
         Command::Toggle => send_player_command(app, IpcCommand::TogglePause),
         Command::Stop => {
+            app.checkpoint_playback(true);
+            app.sponsor_generation = app.sponsor_generation.wrapping_add(1);
+            if let Some(task) = app.sponsor_request.take() {
+                task.abort();
+            }
+            app.sponsor_tracker = None;
             app.watch_tracker = None;
             app.player.stop_playback();
             app.status_text = "Playback stopped".into();
         }
-        Command::Next => {
-            if let Some(video) = app.player.queue.pop_next() {
-                sync_queue_view(app);
-                dispatch_open(app, yute::actions::activation(&Card::Video(video)), tx);
-            } else {
-                app.status_text = "Queue is empty — use :queue add".into();
-            }
-        }
+        Command::Next => play_queue_next(app, tx),
         Command::Prev => {
             let mut history = std::mem::take(&mut app.playback_history);
             if let Some(video) = history.pop() {
@@ -5306,6 +5559,203 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
         }
         Command::Seek(value, relative) => {
             send_player_command(app, IpcCommand::Seek(value, relative))
+        }
+        Command::Speed(value) => set_channel_speed(app, value),
+        Command::Subtitles(action) => {
+            if !app.player.status_matches_video() || !app.player.status.file_loaded {
+                app.status_text = "Play a video first".into();
+                return;
+            }
+            let tracks = &app.player.status.subtitle_tracks;
+            match action.as_str() {
+                "list" => {
+                    if tracks.is_empty() {
+                        app.status_text = "No loaded subtitle tracks".into();
+                    } else {
+                        app.command_help = Some(format!(
+                            "Subtitle tracks\n\n{}\n\n:subtitles <track-id> · :subtitles off",
+                            tracks
+                                .iter()
+                                .map(|t| format!(
+                                    "{}  {}  {} {}",
+                                    t.id,
+                                    t.language,
+                                    t.title,
+                                    if t.selected { "(selected)" } else { "" }
+                                ))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        ));
+                    }
+                }
+                "off" => {
+                    app.player
+                        .send_command(IpcCommand::SetProperty("sid", serde_json::json!("no")));
+                    app.status_text = "Subtitles off".into();
+                }
+                value => {
+                    let chosen = if value == "next" {
+                        tracks
+                            .iter()
+                            .position(|t| t.selected)
+                            .and_then(|i| tracks.get(i + 1))
+                            .or_else(|| tracks.first())
+                    } else {
+                        value
+                            .parse::<u64>()
+                            .ok()
+                            .and_then(|id| tracks.iter().find(|t| t.id == id))
+                    };
+                    if let Some(track) = chosen {
+                        app.player.send_command(IpcCommand::SetProperty(
+                            "sid",
+                            serde_json::json!(track.id),
+                        ));
+                        app.status_text = format!("Subtitle track {}", track.id);
+                    } else {
+                        app.status_text = "Subtitle track unavailable".into();
+                    }
+                }
+            }
+        }
+        Command::SponsorBlock(enabled) => {
+            if app.private_session {
+                app.status_text = "SponsorBlock is disabled in private browsing".into();
+                return;
+            }
+            app.sponsor_enabled = enabled;
+            request_sponsor_segments(app, tx.clone());
+            app.status_text = if enabled {
+                "SponsorBlock on (sponsors only, session)"
+            } else {
+                "SponsorBlock off"
+            }
+            .into();
+        }
+        Command::Sleep(minutes) => {
+            app.sleep_deadline =
+                minutes.map(|m| std::time::Instant::now() + Duration::from_secs(u64::from(m) * 60));
+            app.status_text = match minutes {
+                Some(m) => format!("Sleep timer: stop in {m} minutes"),
+                None => "Sleep timer cancelled".into(),
+            };
+        }
+        Command::QueueRepeat(enabled) => {
+            app.player.queue.set_repeat(enabled);
+            sync_queue_view(app);
+            app.status_text = if enabled {
+                "Queue repeat on"
+            } else {
+                "Queue repeat off"
+            }
+            .into();
+        }
+        Command::QueueShuffle => match app.player.queue.shuffle() {
+            Ok(()) => {
+                sync_queue_view(app);
+                app.status_text = "Queue shuffled".into();
+            }
+            Err(_) => app.status_text = "Could not shuffle queue".into(),
+        },
+        Command::Repeat(enabled) => {
+            if !app.player.is_alive() || !app.player.status.file_loaded {
+                app.status_text = "Play a video first".into();
+                return;
+            }
+            app.player.send_command(IpcCommand::SetProperty(
+                "loop-file",
+                serde_json::json!(if enabled { "inf" } else { "no" }),
+            ));
+            app.status_text = if enabled {
+                "Repeat current video on"
+            } else {
+                "Repeat off"
+            }
+            .into();
+        }
+        Command::AbLoop(range) => {
+            if !app.player.is_alive() || !app.player.status.file_loaded {
+                app.status_text = "Play a video first".into();
+                return;
+            }
+            if let Some((start, end)) = range {
+                let duration = app.player.status.duration;
+                if !duration.is_finite() || duration <= 0.0 || end > duration {
+                    app.status_text =
+                        "A–B loop requires a known duration and endpoints within it".into();
+                    return;
+                }
+                app.player.send_command(IpcCommand::SetProperty(
+                    "ab-loop-b",
+                    serde_json::json!("no"),
+                ));
+                app.player.send_command(IpcCommand::SetProperty(
+                    "ab-loop-a",
+                    serde_json::json!(start),
+                ));
+                app.player
+                    .send_command(IpcCommand::SetProperty("ab-loop-b", serde_json::json!(end)));
+                app.player.send_command(IpcCommand::Seek(start, false));
+                app.status_text = format!("A–B loop {start:.1}s → {end:.1}s");
+            } else {
+                for name in ["ab-loop-a", "ab-loop-b"] {
+                    app.player
+                        .send_command(IpcCommand::SetProperty(name, serde_json::json!("no")));
+                }
+                app.status_text = "A–B loop off".into();
+            }
+        }
+        Command::AudioOnly(enabled) => {
+            app.config.playback.audio_only = enabled;
+            if app.config.save().is_err() {
+                app.status_text = "Could not save audio-only preference".into();
+                return;
+            }
+            app.status_text = if enabled && !app.config.playback.audio_only_enabled() {
+                "Audio-only saved; use auto or mpv and non-manual quality to activate"
+            } else if enabled {
+                "Audio-only on for the next video"
+            } else {
+                "Video playback restored for the next video"
+            }
+            .into();
+        }
+        Command::Chapter(action) => jump_chapter(app, &action),
+        Command::DeArrow => {
+            if app.dearrow_pending {
+                app.status_text = "DeArrow request already pending".into();
+                return;
+            }
+            let video = if app.screen == Screen::Watch {
+                app.player.current_video.clone()
+            } else {
+                app.selected_card().and_then(|card| match card {
+                    Card::Video(video) => Some(video.clone()),
+                    _ => None,
+                })
+            };
+            let Some(video) = video else {
+                app.status_text = "Select a YouTube video".into();
+                return;
+            };
+            if video.id.len() != 11
+                || !video
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                app.status_text = "DeArrow supports YouTube videos only".into();
+                return;
+            }
+            app.dearrow_pending = true;
+            app.status_text = "Looking up community branding…".into();
+            let generation = app.feed_generation;
+            tokio::spawn(async move {
+                let result = yute_core::media::dearrow::lookup(&video.id).await;
+                let _ = tx
+                    .send(AppEvent::BrandingLoaded(generation, video.id, result))
+                    .await;
+            });
         }
         Command::Volume(value, true) => send_player_command(app, IpcCommand::AdjustVolume(value)),
         Command::Volume(value, false) => send_player_command(app, IpcCommand::SetVolume(value)),
@@ -5576,6 +6026,7 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
         },
         Command::Quit(force) => {
             if force {
+                app.checkpoint_playback(true);
                 app.player.stop();
                 app.should_quit = true;
             } else {
@@ -5583,6 +6034,96 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
             }
         }
     }
+}
+
+fn set_channel_speed(app: &mut App, speed: f64) {
+    if !app.player.is_alive() {
+        app.status_text = "MPV is not active".into();
+        return;
+    }
+    let speed = speed.clamp(0.25, 4.0);
+    if !speed.is_finite() {
+        return;
+    }
+    app.player.send_command(IpcCommand::SetSpeed(speed));
+    app.player.status.speed = speed;
+    let id = app
+        .player
+        .current_video
+        .as_ref()
+        .and_then(|video| video.channel_id.as_deref())
+        .or_else(|| {
+            app.watch_data
+                .as_ref()
+                .filter(|w| Some(w.video.id.as_str()) == app.player.current_video_id())
+                .and_then(|w| w.video.channel_id.as_deref())
+        });
+    let changed = app.config.playback.remember_speed(id, speed);
+    app.status_text = if changed && app.config.save().is_err() {
+        "Speed changed; could not save channel preference".into()
+    } else {
+        format!("Playback speed {speed:.2}×")
+    };
+}
+fn adjust_channel_speed(app: &mut App, delta: f64) {
+    let speed = if app.player.status.speed.is_finite() && app.player.status.speed > 0.0 {
+        app.player.status.speed
+    } else {
+        1.0
+    };
+    set_channel_speed(app, speed + delta);
+}
+fn jump_chapter(app: &mut App, action: &str) {
+    if !app.player.is_alive() {
+        app.status_text = "MPV is not active".into();
+        return;
+    }
+    let position = app.player.status.time_pos;
+    if let Some(watch) = app.watch_data.as_ref().filter(|w| {
+        Some(w.video.id.as_str()) == app.player.current_video_id() && !w.chapters.is_empty()
+    }) {
+        let chapters = &watch.chapters;
+        let current = chapters
+            .iter()
+            .rposition(|(time, _)| f64::from(*time) <= position);
+        let target = match action {
+            "next" => Some(current.map_or(0, |i| i + 1)),
+            "prev" => current.map(|i| {
+                if position - f64::from(chapters[i].0) > 3.0 {
+                    i
+                } else {
+                    i.saturating_sub(1)
+                }
+            }),
+            n => n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)),
+        };
+        if let Some((index, (time, title))) = target.and_then(|i| chapters.get(i).map(|c| (i, c))) {
+            app.player
+                .send_command(IpcCommand::Seek(f64::from(*time), false));
+            app.watch_link_index = index;
+            app.status_text = format!("Chapter {}: {}", index + 1, title);
+            return;
+        }
+    } else {
+        let current = app.player.status.chapter;
+        let target = match action {
+            "next" => current.checked_add(1).and_then(|i| u64::try_from(i).ok()),
+            "prev" => u64::try_from(current.saturating_sub(1)).ok(),
+            n => n.parse::<u64>().ok().and_then(|n| n.checked_sub(1)),
+        };
+        if let Some(i) = target.filter(|i| {
+            app.player
+                .status
+                .chapter_count
+                .is_some_and(|count| *i < count)
+        }) {
+            app.player
+                .send_command(IpcCommand::SetProperty("chapter", serde_json::json!(i)));
+            app.status_text = format!("Chapter {}", i + 1);
+            return;
+        }
+    }
+    app.status_text = "No chapter in that direction".into();
 }
 
 fn send_player_command(app: &mut App, command: IpcCommand) {
@@ -5755,8 +6296,7 @@ fn logout(app: &mut App) {
     app.config = config;
     app.auth_generation
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    app.player.stop();
-    app.watch_tracker = None;
+    app.reset_playback_scope();
     {
         let mut auth = app.auth.lock().unwrap();
         auth.access_token = None;
@@ -5884,6 +6424,9 @@ fn delete_word(input: &mut String) {
 }
 
 fn persist_histories(app: &App) {
+    if app.private_session {
+        return;
+    }
     let _ = yute::commands::save_histories(
         &app.account_store.cache_namespace(),
         &app.search_history,
@@ -6263,6 +6806,40 @@ mod feed_ui_tests {
         assert!(!app.watch_right_queue);
     }
 
+    #[tokio::test]
+    async fn sleep_deadline_expires_once_and_cancels_playback() {
+        let (mut app, _) = app_and_cards();
+        app.sleep_deadline = Some(std::time::Instant::now() + Duration::from_secs(60));
+        assert!(!app.expire_sleep_timer());
+        app.sleep_deadline = Some(std::time::Instant::now());
+        assert!(app.expire_sleep_timer());
+        assert!(app.sleep_deadline.is_none());
+        assert!(app.status_text.contains("Sleep timer"));
+        assert!(!app.expire_sleep_timer());
+    }
+
+    #[tokio::test]
+    async fn queue_keeps_unplayable_head_without_rotating_repeat() {
+        let (mut app, cards) = app_and_cards();
+        let Card::Video(mut video) = cards[0].clone() else {
+            panic!("video fixture")
+        };
+        video.live = LiveState::Upcoming;
+        let id = video.id.clone();
+        app.player.queue.push_back(video);
+        let Card::Video(video) = cards[1].clone() else {
+            panic!("video fixture")
+        };
+        app.player.queue.push_back(video);
+        app.player.queue.set_repeat(true);
+        let revision = app.player.queue.revision();
+        let (tx, _) = channel(8);
+        play_queue_next(&mut app, tx);
+        assert_eq!(app.player.queue.items().front().unwrap().id, id);
+        assert_eq!(app.player.queue.revision(), revision);
+        assert!(app.status_text.contains("upcoming"));
+    }
+
     fn app_and_cards() -> (App, Vec<Card>) {
         let mut app = App::new(
             Config::default(),
@@ -6381,6 +6958,30 @@ mod feed_ui_tests {
             tx,
         );
         assert_eq!(app.focus, Focus::Content);
+    }
+
+    #[tokio::test]
+    async fn sidebar_search_cancels_to_navigation() {
+        let (mut app, _) = app_and_cards();
+        app.sidebar_expanded = true;
+        app.focus = Focus::Sidebar;
+        app.screen = Screen::ChannelView;
+        app.sidebar_index = ui::sidebar::index_of(Screen::Search).unwrap();
+        let (tx, _rx) = channel(4);
+        activate_sidebar_item(&mut app, tx.clone());
+        assert_eq!(app.focus, Focus::SearchInput);
+        assert_eq!(app.search_origin, Focus::Sidebar);
+        assert_eq!(app.screen, Screen::ChannelView);
+        handle_key_event(
+            &mut app,
+            &mut KeymapState::new(),
+            crossterm::event::KeyEvent::new(KeyCode::Esc, crossterm::event::KeyModifiers::NONE),
+            tx,
+        )
+        .await;
+        assert_eq!(app.focus, Focus::Sidebar);
+        assert_eq!(app.screen, Screen::ChannelView);
+        assert_eq!(app.search_origin, Focus::Content);
     }
 
     #[tokio::test]
@@ -6939,6 +7540,38 @@ mod feed_ui_tests {
         assert_eq!(app.selected_index, 2);
         assert_eq!(app.scroll_row, 1);
         assert_eq!(app.continuation_token.as_deref(), Some("page-three"));
+        assert!(!app.is_loading_more);
+    }
+
+    #[test]
+    fn search_pending_pages_never_render_a_final_empty_state() {
+        let (mut app, _) = app_and_cards();
+        app.screen = Screen::Search;
+        app.search_query = "fixture".into();
+        app.items.clear();
+        app.is_loading = true;
+        assert!(app.empty_feed_message().contains("Searching"));
+        app.is_loading = false;
+        app.continuation_token = Some("page-0".into());
+        assert!(app.empty_feed_message().contains("Looking for more"));
+        let (tx, _) = channel(2);
+        for i in 0..3 {
+            let token = format!("page-{i}");
+            app.is_loading_more = true;
+            let account = app.account_handle.clone();
+            let page = FeedPage {
+                continuation: Some(format!("page-{}", i + 1)),
+                ..Default::default()
+            };
+            let generation = app.feed_generation;
+            handle_app_event(
+                &mut app,
+                AppEvent::FeedContinued(generation, Screen::Search, account, token, Ok(page)),
+                tx.clone(),
+            );
+        }
+        assert!(app.continuation_failed);
+        assert!(app.empty_feed_message().contains("pages checked"));
         assert!(!app.is_loading_more);
     }
 

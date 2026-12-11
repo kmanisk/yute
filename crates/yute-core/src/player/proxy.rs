@@ -199,6 +199,77 @@ fn stream(value: &serde_json::Value, root: &serde_json::Value) -> Result<Stream>
     }
     Ok(out)
 }
+// Googlevideo's opaque asset ID binds direct renditions of a media item.
+// It is not the public YouTube ID. Refuse to combine different assets, or
+// ambiguous direct CDN URLs, rather than guessing which track is correct.
+fn cdn_identity(stream: &Stream) -> Result<Option<(String, String)>> {
+    let url = reqwest::Url::parse(&stream.url)?;
+    let host = url.host_str().unwrap_or("");
+    if host != "googlevideo.com" && !host.ends_with(".googlevideo.com") {
+        return Ok(None);
+    }
+    let mut id = None;
+    let mut itag = None;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "id" if id.is_none() => id = Some(value.into_owned()),
+            "itag" if itag.is_none() => itag = Some(value.into_owned()),
+            "id" | "itag" => bail!("Ambiguous CDN media identity"),
+            _ => {}
+        }
+    }
+    match (id, itag) {
+        (Some(id), Some(itag)) if !id.is_empty() && !itag.is_empty() => Ok(Some((id, itag))),
+        _ => bail!("Unverifiable CDN media identity; use direct MPV"),
+    }
+}
+
+fn validate_pair(streams: &Streams) -> Result<()> {
+    let video = cdn_identity(&streams.video)?;
+    if let Some(audio) = &streams.audio {
+        let audio = cdn_identity(audio)?;
+        match (video, audio) {
+            (Some((video, _)), Some((audio, _))) if video == audio => {}
+            (None, None) => {}
+            _ => {
+                bail!("Audio and video refer to different or unverified CDN assets; use direct MPV")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn same_representation(old: &Stream, new: &Stream) -> Result<bool> {
+    Ok(
+        old.length == new.length
+            && old.mime == new.mime
+            && cdn_identity(old)? == cdn_identity(new)?,
+    )
+}
+
+fn compatible_refresh(old: &Streams, new: &Streams) -> Result<bool> {
+    validate_pair(new)?;
+    if !same_representation(&old.video, &new.video)? {
+        return Ok(false);
+    }
+    match (&old.audio, &new.audio) {
+        (Some(old), Some(new)) => same_representation(old, new),
+        (None, None) => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+fn validate_resolved_id(value: &serde_json::Value, requested: &str) -> Result<()> {
+    if value["id"].as_str() != Some(requested) {
+        bail!("Resolver returned a different or unidentified video");
+    }
+    Ok(())
+}
+
+fn exact_range(value: &str, start: u64, end: u64, length: u64) -> bool {
+    value == format!("bytes {start}-{end}/{length}")
+}
+
 #[async_trait]
 impl Source for Youtube {
     async fn resolve(&self) -> Result<Streams> {
@@ -233,6 +304,7 @@ impl Source for Youtube {
         }
         let v: serde_json::Value =
             serde_json::from_slice(&output.stdout).map_err(|_| anyhow!("Invalid resolver JSON"))?;
+        validate_resolved_id(&v, &self.id)?;
         let selected = v.get("requested_formats").and_then(|v| v.as_array());
         let (video, audio, ids) = if let Some(f) = selected {
             let first = f
@@ -273,6 +345,8 @@ impl Source for Youtube {
             }
             (video, audio_pair.map(|(_, stream)| stream), ids.join("+"))
         };
+        let streams = Streams { video, audio };
+        validate_pair(&streams)?;
         if !ids.is_empty()
             && ids
                 .chars()
@@ -280,7 +354,7 @@ impl Source for Youtube {
         {
             *self.selector.lock().await = ids;
         }
-        Ok(Streams { video, audio })
+        Ok(streams)
     }
 }
 struct Current {
@@ -318,6 +392,11 @@ impl State {
         }
         c.last_refresh = Some(Instant::now());
         let s = tokio::select! {_=self.cancel.cancelled()=>bail!("Playback closed"),r=self.source.resolve()=>r?};
+        if let Some(old) = &c.streams {
+            if !compatible_refresh(old, &s)? {
+                bail!("Resolved representation changed; restart playback");
+            }
+        }
         c.streams = Some(Arc::new(s));
         c.epoch = c.epoch.wrapping_add(1);
         self.cache.lock().unwrap().clear();
@@ -375,7 +454,7 @@ impl State {
                         .headers()
                         .get(reqwest::header::CONTENT_RANGE)
                         .and_then(|s| s.to_str().ok())
-                        .is_some_and(|s| s.starts_with(&format!("bytes {start}-")));
+                        .is_some_and(|s| exact_range(s, start, end, stream.length));
                 if range_ok {
                     let mut body = response;
                     let mut bytes = Vec::with_capacity(expected as usize);
@@ -398,6 +477,12 @@ impl State {
                     }
                     if !failed && bytes.len() == expected as usize {
                         let data = Arc::new(bytes);
+                        // Hold the epoch lock while inserting so a completed
+                        // old upstream request cannot refill a refreshed cache.
+                        let current = self.current.lock().await;
+                        if current.epoch != epoch {
+                            continue;
+                        }
                         let mut cache = self.cache.lock().unwrap();
                         if cache.len() >= 6 {
                             cache.pop_front();
@@ -918,6 +1003,57 @@ mod tests {
         assert_eq!(fallback["format_id"], "248");
         let (_, stream) = finite_stream(selected, &root, true).unwrap();
         assert_eq!(stream.length, 4000);
+    }
+
+    #[test]
+    fn resolver_identity_and_track_pair_must_agree() {
+        assert!(
+            validate_resolved_id(&serde_json::json!({"id":"abcdefghijk"}), "abcdefghijk").is_ok()
+        );
+        assert!(
+            validate_resolved_id(&serde_json::json!({"id":"wrongvideo1"}), "abcdefghijk").is_err()
+        );
+        assert!(validate_resolved_id(&serde_json::json!({}), "abcdefghijk").is_err());
+        let make = |id: &str, itag: &str, len| {
+            Stream::new(
+                format!("https://rr1.googlevideo.com/videoplayback?id={id}&itag={itag}"),
+                len,
+                "video/mp4".into(),
+            )
+            .unwrap()
+        };
+        let video = make("asset-a", "137", 3000);
+        let correct = Streams {
+            video: video.clone(),
+            audio: Some(make("asset-a", "140", 1000)),
+        };
+        let wrong = Streams {
+            video: video.clone(),
+            audio: Some(make("asset-b", "140", 1000)),
+        };
+        assert!(validate_pair(&correct).is_ok());
+        assert!(validate_pair(&wrong).is_err());
+        assert!(compatible_refresh(&correct, &correct).unwrap());
+        assert!(compatible_refresh(&correct, &wrong).is_err());
+        let changed = Streams {
+            video: make("asset-a", "399", 3000),
+            audio: correct.audio.clone(),
+        };
+        assert!(!compatible_refresh(&correct, &changed).unwrap());
+        let changed_length = Streams {
+            video: make("asset-a", "137", 4000),
+            audio: correct.audio.clone(),
+        };
+        assert!(!compatible_refresh(&correct, &changed_length).unwrap());
+    }
+
+    #[test]
+    fn range_header_must_match_full_representation() {
+        assert!(exact_range("bytes 0-99/1000", 0, 99, 1000));
+        assert!(!exact_range("bytes 0-99/2000", 0, 99, 1000));
+        assert!(!exact_range("bytes 0-98/1000", 0, 99, 1000));
+        assert!(!exact_range("bytes 1-100/1000", 0, 99, 1000));
+        assert!(!exact_range("bytes 0-99/*", 0, 99, 1000));
     }
 
     #[test]

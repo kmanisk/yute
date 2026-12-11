@@ -34,6 +34,68 @@ fn parse_commands_and_arguments() {
     );
 }
 #[test]
+fn playback_modes_validate_arguments() {
+    for input in [
+        ":repeat on",
+        ":repeat off",
+        ":ab-loop 10 20",
+        ":ab-loop 1:10 1:20",
+        ":ab-loop off",
+        ":audio-only on",
+        ":audio-only off",
+    ] {
+        assert!(commands::parse(input).is_ok(), "{input}");
+    }
+    for input in [
+        ":repeat maybe",
+        ":ab-loop 20 10",
+        ":ab-loop -1 5",
+        ":ab-loop 1 1",
+        ":ab-loop NaN 5",
+        ":ab-loop 1 2 3",
+        ":ab-loop 1:99 120",
+        ":audio-only maybe",
+    ] {
+        assert!(commands::parse(input).is_err(), "{input}");
+    }
+}
+#[test]
+fn session_commands_are_typed_and_bounded() {
+    assert_eq!(
+        commands::parse(":sleep 10").unwrap(),
+        Command::Sleep(Some(10))
+    );
+    assert_eq!(commands::parse(":sleep off").unwrap(), Command::Sleep(None));
+    assert_eq!(
+        commands::parse(":subtitles 2").unwrap(),
+        Command::Subtitles("2".into())
+    );
+    assert_eq!(
+        commands::parse(":sponsorblock on").unwrap(),
+        Command::SponsorBlock(true)
+    );
+    assert_eq!(
+        commands::parse(":queue repeat on").unwrap(),
+        Command::QueueRepeat(true)
+    );
+    assert_eq!(
+        commands::parse(":queue shuffle").unwrap(),
+        Command::QueueShuffle
+    );
+    for input in [
+        ":sleep 0",
+        ":sleep 1441",
+        ":sleep -1",
+        ":subtitles 0",
+        ":subtitles abc",
+        ":sponsorblock maybe",
+        ":queue repeat maybe",
+    ] {
+        assert!(commands::parse(input).is_err(), "{input}");
+    }
+}
+
+#[test]
 fn invalid_commands_never_panic_or_dispatch() {
     for input in [
         "",

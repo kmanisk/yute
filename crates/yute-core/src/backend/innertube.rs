@@ -157,9 +157,10 @@ impl InnerTubeBackend {
             let mut guard = self.auth.lock().unwrap();
             if guard.visitor_data.as_deref() != Some(vis) {
                 guard.visitor_data = Some(vis.into());
-                if let Some(path) = guard.auth_file_path.clone() {
+                if guard.auth_file_path.is_some() {
                     let context = guard.clone();
-                    tokio::task::spawn_blocking(move || context.save_auth_file(&path));
+                    // Visitor updates must not overwrite a newer access token.
+                    tokio::task::spawn_blocking(move || context.save_visitor_data());
                 }
             }
         }
@@ -578,6 +579,40 @@ impl Backend for InnerTubeBackend {
         options: &crate::search::Options,
         token: Option<&str>,
     ) -> Result<FeedPage> {
+        use crate::search::{parse_web_video_page, prefers_web_video, WEB_VIDEO_TOKEN};
+        let web_token = token.and_then(|t| t.strip_prefix(WEB_VIDEO_TOKEN));
+        if web_token.is_some() || (token.is_none() && prefers_web_video(options)) {
+            let auth = {
+                let current = self.auth.lock().unwrap();
+                AuthContext {
+                    client_name: "WEB".into(),
+                    client_version: "2.20240101.00.00".into(),
+                    hl: current.hl.clone(),
+                    gl: current.gl.clone(),
+                    cancelled: current.cancelled.clone(),
+                    ..Default::default()
+                }
+            };
+            let web = InnerTubeBackend::new(auth);
+            let payload = match web_token {
+                Some(t) => json!({"continuation":t}),
+                None => json!({"query":q,"params":options.params()}),
+            };
+            let result = web
+                .post_endpoint("search", web.make_body(payload))
+                .await
+                .and_then(|value| parse_web_video_page(&value));
+            match result {
+                Ok(page) if web_token.is_some() || !page.items.is_empty() => return Ok(page),
+                Err(error)
+                    if web_token.is_some() || error.is::<crate::accounts::AccountCancelled>() =>
+                {
+                    return Err(error)
+                }
+                // A new query can fall back to TV. Never send WEB tokens to TV.
+                _ => {}
+            }
+        }
         let payload = match token {
             Some(t) => json!({"continuation":t}),
             None => {

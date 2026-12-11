@@ -46,13 +46,13 @@ Yute starts an in-process loopback-only HTTP server for the current playback ses
 - terminates with the playback session;
 - rejects unknown session paths.
 
-Separate video/audio streams are exposed to MPV through a local EDL manifest. Live media stays direct. For VODs where yt-dlp selects a manifest-only video representation but also reports finite direct HTTP formats, Yute picks the highest finite format at the same requested resolution, preferring the selected codec family, and keeps a finite audio stream. If no usable finite representation can be loaded, Auto retries the original media once through direct MPV; forced `proxy` reports the range error instead of silently changing engines.
+Separate video/audio streams are exposed to MPV through a local EDL manifest. Live media stays direct. For VODs where yt-dlp selects a manifest-only video representation but also reports finite direct HTTP formats, Yute picks the highest finite format at the same requested resolution, preferring the selected codec family, and keeps a finite audio stream. Forced `proxy` reports a range or media-identity error instead of silently changing engines. The resolver now verifies the requested YouTube ID, checks paired Googlevideo asset identities, rejects representation changes during refresh, requires exact Content-Range boundaries and discards stale-epoch cache writes.
 
 The proxy uses the project's existing Tokio, reqwest/rustls, futures, getrandom, hex and async-trait stack. No HTTP/3 dependency was added.
 
 ### `auto`
 
-Auto prefers the finite-range transport immediately for ordinary YouTube VODs. Live/upcoming videos and local files stay on direct MPV because the proxy requires finite byte ranges. Manifest-only preferred VOD representations are translated to finite HTTP representations when yt-dlp exposes them. If the proxy load itself fails, Auto bypasses it for that media and retries direct MPV once; the recovery watchdog then treats that session as direct so it cannot loop back into the same failing proxy. Direct MPV remains available with `network_engine = "mpv"`; forced `proxy` remains available for debugging.
+RC3 (2026-12-11): Auto uses direct MPV for every source while custom proxy media pairing is being re-qualified. The explicit `proxy` option is retained for diagnostics and has stronger identity and range invariants. The reported wrong-video case was not reproduced for the exact upload because its ID was unavailable. This conservative policy prioritizes correct media pairing over the previously measured proxy seek advantage. The older Auto measurements below describe the prior policy, not RC3.
 
 This mirrors SmartTube's idea of selectable/fallback player network stacks, not its implementation. The inspected SmartTube reference exposes Default, Cronet and OkHttp sources and can rotate sources after network failures. Yute independently implements only the behavior needed for its MPV architecture.
 

@@ -117,8 +117,7 @@ fn shell_geometry_and_rendering_matrix() {
                 } else {
                     shell.content
                 };
-                let geometry =
-                    GridGeometry::new(grid_area, &app.config.grid, app.cell_w_px, app.cell_h_px);
+                let geometry = GridGeometry::for_app(grid_area, &app);
                 if !matches!(screen, Screen::Settings | Screen::Help) {
                     assert_eq!(app.rendered_rows, geometry.visible_rows);
                 }
@@ -161,9 +160,10 @@ fn selected_grid_card_highlights_title_without_tinting_artwork() {
         .modifier
         .contains(ratatui::style::Modifier::REVERSED));
     let next_x = selected_x + g.column_stride;
-    assert!(buffer[(next_x, title_y)]
+    assert!(!buffer[(next_x, title_y)]
         .modifier
-        .contains(ratatui::style::Modifier::DIM));
+        .intersects(ratatui::style::Modifier::DIM | ratatui::style::Modifier::REVERSED));
+    assert_eq!(buffer[(next_x, title_y)].fg, app.theme.text);
 }
 #[test]
 fn resize_preserves_selected_entity_and_complete_rows() {
@@ -405,7 +405,14 @@ fn home_and_search_share_framed_two_row_layout_at_screenshot_geometry() {
         app.search_query = "bbs".into();
         let shell = ShellLayout::new(Rect::new(0, 0, 113, 28), &app);
         assert!(shell.title.is_empty());
-        let g = GridGeometry::new(shell.content, &app.config.grid, 15.0, 38.0);
+        let g = GridGeometry::for_app(shell.content, &app);
+        if screen == Screen::Search {
+            assert_eq!(g.title_rows, 2, "search must keep readable titles");
+            assert_eq!(
+                g.text_rows, 4,
+                "search must reserve a dedicated uploader line"
+            );
+        }
         assert!(g.visible_rows >= 2);
         let mut terminal = Terminal::new(TestBackend::new(113, 28)).unwrap();
         terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
@@ -423,6 +430,11 @@ fn home_and_search_share_framed_two_row_layout_at_screenshot_geometry() {
         assert_eq!(buffer[(x, second_y)].symbol(), "▒");
         assert!(second_y + g.card_height_for(1) <= shell.content.bottom());
         if screen == Screen::Search {
+            let uploader_y = y + g.thumbnail_height_for(0) + g.title_rows;
+            let uploader = (x..(x + g.card_width))
+                .map(|col| buffer[(col, uploader_y)].symbol())
+                .collect::<String>();
+            assert!(uploader.contains("Readable Channel"), "{uploader}");
             let header = (0..113)
                 .map(|x| buffer[(x, 0)].symbol())
                 .collect::<String>();

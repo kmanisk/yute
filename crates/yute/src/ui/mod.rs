@@ -168,7 +168,7 @@ pub fn prepare_viewport(app: &mut App, size: Rect) {
     };
     area.y += header.min(area.height);
     area.height = area.height.saturating_sub(header);
-    let geometry = grid::GridGeometry::new(area, &app.config.grid, app.cell_w_px, app.cell_h_px);
+    let geometry = grid::GridGeometry::for_app(area, app);
     if app.current_view_mode() == ViewMode::List
         || area.width < 40
         || geometry.card_height > area.height
@@ -197,6 +197,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         size,
     );
     app.terminal_height = size.height;
+    // A geometrically hidden sidebar must never retain keyboard focus.
+    if size.width < 72 && app.focus == Focus::Sidebar {
+        app.focus = Focus::Content;
+    }
+    app.sidebar_index = app
+        .sidebar_index
+        .min(sidebar::row_count(app).saturating_sub(1));
     prepare_viewport(app, size);
     app.thumbs.begin_frame();
     app.overlay_area = overlay_rect(app, size);
@@ -271,7 +278,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         | Screen::Queue
         | Screen::Search
         | Screen::PlaylistView => {
-            if app.current_view_mode() == ViewMode::List || inner_content.width < 72 {
+            if app.current_view_mode() == ViewMode::List || inner_content.width < 40 {
                 list::render_list(f, app, inner_content);
             } else {
                 grid::render_grid(f, app, inner_content);
@@ -333,12 +340,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         Vec::new()
     };
-    let geometry = grid::GridGeometry::new(
-        shell.content,
-        &app.config.grid,
-        app.cell_w_px,
-        app.cell_h_px,
-    );
+    let geometry = grid::GridGeometry::for_app(shell.content, app);
     app.thumbs.finish_frame(
         preloads,
         columns,

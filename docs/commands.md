@@ -6,6 +6,15 @@ Press `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry pr
 
 | Command | Aliases | Description |
 | --- | --- | --- |
+| `:subtitles [list\|off\|next\|track-id]` | `:subs-track` | List or select available MPV subtitle tracks. |
+| `:sponsorblock on\|off` | — | Opt in to sponsor-segment skipping for this session; sends public video IDs to SponsorBlock. |
+| `:sleep <minutes>\|off` | — | Stop playback after 1–1440 minutes, or cancel the timer. |
+| `:repeat on\|off` | — | Repeat the current video until disabled or a different video is opened. |
+| `:ab-loop <start> <end>\|off` | — | Repeat a section using seconds or mm:ss timestamps. |
+| `:audio-only on\|off` | — | Prefer audio-only streams on subsequent direct MPV playback. |
+| `:speed <0.25..4>` | — | Set playback speed and remember it for this channel. |
+| `:chapter next\|prev\|<number>` | — | Jump to a chapter (one-based number). |
+| `:dearrow` | — | Request optional community title and thumbnail for the selected video; sends its ID hash to DeArrow. |
 | `:play-select` | — | Choose available video or audio streams for the selected video. |
 | `:audio` | — | Choose original audio streams for this playback only. |
 | `:quality [480p\|720p\|1080p\|1440p\|2160p\|best]` | — | Show quality or reload the active stream at its current position with a new limit. |
@@ -15,7 +24,7 @@ Press `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry pr
 | `:watch-later` | `:wl` | Open YouTube Watch Later. Mutations are unavailable. |
 | `:liked` | — | Open liked videos. |
 | `:playlists` | — | Open your library playlists. |
-| `:queue [add\|next\|remove\|clear]` | — | Open the local queue; add selected video, prepend it, remove selected queue entry, or clear. Example: :queue add |
+| `:queue [add\|next\|remove\|clear\|shuffle\|repeat on\|repeat off]` | — | Open, modify, shuffle or repeat the local playback queue. |
 | `:local` | — | Browse configured local videos. |
 | `:settings` | `:config` | Open settings. |
 | `:account [name\|index\|add\|remove <name>\|anon\|whoami]` | `:accounts`, `:acc`, `:a` | Switch accounts, add a TV login, remove a saved account, or inspect the active session. |

@@ -208,6 +208,7 @@ fn yt_dlp_arguments_are_bounded_to_the_selected_entity_and_quality() {
     let mut cfg = Config::default();
     cfg.backend.auth = "guest".into();
     cfg.playback.max_resolution = "720p".into();
+    cfg.playback.audio_only = true;
     let cmd = actions::download_command(
         &card,
         &cfg,

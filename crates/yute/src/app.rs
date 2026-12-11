@@ -250,6 +250,8 @@ pub struct App {
     pub search_modal: Option<crate::ui::search_filters::Modal>,
     pub music_bias_disabled: bool,
     pub search_input: String,
+    /// Focus that opened the current search prompt; sidebar search is global.
+    pub search_origin: Focus,
     pub search_suggestions: Vec<String>,
     pub suggestion_index: Option<usize>,
     pub cmd_input: String,
@@ -275,6 +277,7 @@ pub struct App {
     pub metadata_generation: u64,
     pub metadata_cancelled: yute_core::oauth::CancellationToken,
     pub metadata_pending: HashSet<String>,
+    pub dearrow_pending: bool,
     pub metadata_slots: Arc<tokio::sync::Semaphore>,
     pub metadata_attempted: HashSet<String>,
     pub help_scroll: u16,
@@ -320,6 +323,19 @@ pub struct App {
     pub home_source: FilterKind,
     pub scroll_row: usize,
     pub watch_tracker: Option<yute_core::player::tracking::WatchTracker>,
+    pub playback_state: yute_core::player::session::SessionState,
+    playback_path: Option<std::path::PathBuf>,
+    playback_initialized: bool,
+    saved_queue_revision: u64,
+    last_checkpoint: Option<std::time::Instant>,
+    playback_state_dirty: bool,
+    pub private_session: bool,
+    pub sleep_deadline: Option<std::time::Instant>,
+    pub sponsor_enabled: bool,
+    pub sponsor_generation: u64,
+    pub sponsor_request: Option<tokio::task::AbortHandle>,
+    pub sponsor_tracker: Option<yute_core::backend::sponsorblock::SponsorBlockTracker>,
+    pub eof_handled: bool,
     pub watch_right_mode: WatchRightMode,
     pub comments_cursor: usize,
 }
@@ -438,6 +454,19 @@ impl App {
             channels_revision: (u64::MAX, 0),
             scroll_row: 0,
             watch_tracker: None,
+            playback_state: Default::default(),
+            playback_path: None,
+            playback_initialized: false,
+            saved_queue_revision: 0,
+            last_checkpoint: None,
+            playback_state_dirty: false,
+            private_session: false,
+            sleep_deadline: None,
+            sponsor_enabled: false,
+            sponsor_generation: 0,
+            sponsor_request: None,
+            sponsor_tracker: None,
+            eof_handled: false,
             auth: std::sync::Arc::clone(&auth),
             auth_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             sidebar_expanded,
@@ -469,6 +498,7 @@ impl App {
             search_modal: None,
             music_bias_disabled: false,
             search_input: String::new(),
+            search_origin: Focus::Content,
             search_suggestions: Vec::new(),
             suggestion_index: None,
             cmd_input: String::new(),
@@ -494,6 +524,7 @@ impl App {
             metadata_generation: 0,
             metadata_cancelled: Default::default(),
             metadata_pending: HashSet::new(),
+            dearrow_pending: false,
             metadata_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             metadata_attempted: HashSet::new(),
             help_scroll: 0,
@@ -614,6 +645,29 @@ impl App {
         }
     }
     pub fn empty_feed_message(&self) -> String {
+        if self.screen == Screen::Search {
+            if self.search_query.is_empty() {
+                return "Press / to search YouTube".into();
+            }
+            if self.is_loading {
+                return "Searching YouTube…".into();
+            }
+            if let Some(error) = &self.feed_error {
+                return format!("Search failed\n{error}\nr retry · f filters");
+            }
+            if self.is_loading_more
+                || (!self.continuation_failed && self.continuation_token.is_some())
+            {
+                return "Looking for more matching results…".into();
+            }
+            if self.continuation_failed {
+                return "No matches in the pages checked.\nf adjust filters · r retry · / new search".into();
+            }
+            if !self.items.is_empty() {
+                return "No results match the active filters.\nf filters · M remove music filter · / new search".into();
+            }
+            return "No search results found.\n/ new search · f filters · r retry".into();
+        }
         if self.screen == Screen::Home && self.filter_kind == FilterKind::Channels {
             if !self.is_authenticated() {
                 return if self.auth.lock().unwrap().needs_login {
@@ -688,6 +742,83 @@ r retry · :account",
         self.backend = backend_for_session(&self.config, Arc::clone(&self.auth));
     }
 
+    pub fn load_playback_state(&mut self) {
+        if self.private_session {
+            return;
+        }
+        self.playback_initialized = true;
+        let path =
+            yute_core::player::session::SessionState::path(&self.account_store.cache_namespace());
+        match yute_core::player::session::SessionState::load(&path) {
+            Ok(state) => {
+                self.player.queue = state.restore_queue();
+                self.playback_state = state;
+                self.playback_path = Some(path);
+                self.saved_queue_revision = self.player.queue.revision();
+                self.playback_state_dirty = false;
+                self.last_checkpoint = None;
+            }
+            Err(_) => {
+                self.playback_path = None;
+                self.player.queue = Default::default();
+                self.playback_state = Default::default();
+                self.status_text = "Playback state unreadable; existing file preserved".into();
+            }
+        }
+    }
+
+    /// Saves on bounded intervals, queue changes, and explicit lifecycle edges.
+    /// Tests that construct App directly have no persistence path.
+    pub fn checkpoint_playback(&mut self, force: bool) {
+        let Some(path) = self.playback_path.as_ref() else {
+            return;
+        };
+        let queue_changed = self.saved_queue_revision != self.player.queue.revision();
+        let elapsed = self.last_checkpoint.map(|t| t.elapsed());
+        let due = elapsed.is_none_or(|t| t.as_secs() >= 30);
+        if !force && !due && !(queue_changed && elapsed.is_none_or(|t| t.as_secs() >= 2)) {
+            return;
+        }
+        self.last_checkpoint = Some(std::time::Instant::now());
+        if self.player.status_matches_video() {
+            if let Some(video) = self.player.current_video.as_ref() {
+                self.playback_state_dirty |= self.playback_state.record(
+                    video,
+                    self.player.status.time_pos,
+                    self.player.status.duration,
+                    self.player.status.eof_reached,
+                );
+            }
+        }
+        if !queue_changed && !self.playback_state_dirty {
+            return;
+        }
+        if queue_changed {
+            self.playback_state.snapshot_queue(&self.player.queue);
+        }
+        match self.playback_state.save(path) {
+            Ok(()) => {
+                self.saved_queue_revision = self.player.queue.revision();
+                self.playback_state_dirty = false;
+            }
+            Err(_) => self.status_text = "Could not save playback state".into(),
+        }
+    }
+
+    pub fn reset_playback_scope(&mut self) {
+        self.checkpoint_playback(true);
+        self.player.stop();
+        self.player.current_video = None;
+        self.watch_tracker = None;
+        self.sponsor_generation = self.sponsor_generation.wrapping_add(1);
+        if let Some(task) = self.sponsor_request.take() {
+            task.abort();
+        }
+        self.sponsor_tracker = None;
+        self.sleep_deadline = None;
+        self.eof_handled = false;
+    }
+
     pub fn switch_account(&mut self, index: usize) -> bool {
         let start = std::time::Instant::now();
         let route = format!("{:?}", self.screen);
@@ -711,7 +842,11 @@ r retry · :account",
                 return false;
             }
         };
+        self.reset_playback_scope();
         self.auth = next;
+        if self.playback_initialized {
+            self.load_playback_state();
+        }
         self.account_store.persist_background();
         self.active_account_index = index;
         self.account_name = self.accounts[index].name.clone();
@@ -861,15 +996,6 @@ r retry · :account",
     /// several times per frame. Keep those paths allocation-free instead of
     /// rebuilding a temporary `Vec<&Card>` for each query.
     pub fn filtered_cards(&self) -> impl Iterator<Item = &Card> {
-        let music = self.screen == Screen::Search
-            && self
-                .search_options
-                .biased(
-                    &self.search_query,
-                    &self.config.search,
-                    self.music_bias_disabled,
-                )
-                .1;
         let saved = matches!(
             self.screen,
             Screen::History
@@ -904,11 +1030,6 @@ r retry · :account",
                     .filter(move |_| filter_kind == FilterKind::Channels),
             )
             .filter(move |c| {
-                if music
-                    && matches!(c,Card::Video(v) if !yute_core::search::music_duration_matches(v.duration.as_deref()))
-                {
-                    return false;
-                }
                 if on_search
                     && filter_kind != FilterKind::Playlists
                     && !allow_mixes
@@ -1157,9 +1278,31 @@ r retry · :account",
 
     pub fn needs_tick(&self) -> bool {
         self.player.has_session()
+            || (self.playback_path.is_some()
+                && self.saved_queue_revision != self.player.queue.revision())
             || self.thumbs.has_active_animation()
             || self.status_text != self.status_seen
             || self.status_deadline.is_some()
+    }
+
+    pub fn expire_sleep_timer(&mut self) -> bool {
+        if !self
+            .sleep_deadline
+            .is_some_and(|t| std::time::Instant::now() >= t)
+        {
+            return false;
+        }
+        self.sleep_deadline = None;
+        self.checkpoint_playback(true);
+        self.player.stop_playback();
+        self.watch_tracker = None;
+        self.sponsor_tracker = None;
+        if let Some(task) = self.sponsor_request.take() {
+            task.abort();
+        }
+        self.sponsor_generation = self.sponsor_generation.wrapping_add(1);
+        self.status_text = "Sleep timer: playback stopped".into();
+        true
     }
 
     pub fn tick(&mut self) -> bool {
@@ -1212,8 +1355,35 @@ r retry · :account",
             dirty = true;
         }
 
+        self.checkpoint_playback(false);
+        dirty |= self.expire_sleep_timer();
+        if self.player.status_matches_video()
+            && self.player.status.file_loaded
+            && !self.player.status.paused
+            && !self.player.status.seeking
+            && !self.player.status.paused_for_cache
+            && !self.player.status.eof_reached
+        {
+            if let Some(tracker) = self.sponsor_tracker.as_mut() {
+                if self.player.current_video_id() == Some(tracker.video_id.as_str()) {
+                    if let Some((target, msg)) = tracker.check_position(self.player.status.time_pos)
+                    {
+                        if target < self.player.status.duration {
+                            self.player
+                                .send_command(yute_core::player::ipc::IpcCommand::Seek(
+                                    target, false,
+                                ));
+                            self.status_text = msg;
+                            dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+
         // Periodic tracking pings with real mpv time-pos
-        if self.config.playback.mark_watched
+        if !self.private_session
+            && self.config.playback.mark_watched
             && self.player.is_alive()
             && self.player.status.file_loaded
             && !self.player.status.paused
@@ -1246,7 +1416,7 @@ r retry · :account",
             if let Some(tracker) = self
                 .watch_tracker
                 .take()
-                .filter(|_| self.config.playback.mark_watched)
+                .filter(|_| !self.private_session && self.config.playback.mark_watched)
             {
                 let final_pos = self.player.status.time_pos;
                 if final_pos > 0.0 {

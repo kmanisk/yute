@@ -156,11 +156,12 @@ pub fn active(app: &App) -> String {
     );
     let mut labels = app.search_options.labels();
     if automatic {
-        labels.push("auto: music 3–20m (M remove)".into());
+        labels.push("Music · videos (M clear)".into());
     }
-    if !labels.is_empty() {
-        labels.push("Backspace remove · f filters".into());
+    if labels.is_empty() {
+        return String::new();
     }
+    labels.push("⌫ clear · f filters".into());
     labels.join(" · ")
 }
 

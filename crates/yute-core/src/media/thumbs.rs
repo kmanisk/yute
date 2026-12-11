@@ -300,6 +300,14 @@ pub fn source_cache_key(url: &str, width: u32, height: u32) -> String {
 }
 pub fn thumbnail_candidates(url: &str, width: u32) -> Vec<String> {
     let original = normalize_thumbnail_url(url).into_owned();
+    if let Some((id, _)) = super::dearrow::thumbnail_parts(&original) {
+        let mut candidates = vec![original];
+        candidates.extend(thumbnail_candidates(
+            &format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
+            width,
+        ));
+        return candidates;
+    }
     if let Some(id) = video_id(&original) {
         let first = if width <= 320 {
             "mqdefault"
@@ -410,7 +418,7 @@ pub async fn fetch_thumbnail(
     let client = crate::http::client();
     for candidate in thumbnail_candidates(url, width) {
         let Ok(response) = client
-            .get(candidate)
+            .get(&candidate)
             .timeout(Duration::from_secs(3))
             .send()
             .await
@@ -419,6 +427,17 @@ pub async fn fetch_thumbnail(
         };
         if !response.status().is_success() {
             continue;
+        }
+        if let Some((_, expected)) = super::dearrow::thumbnail_parts(&candidate) {
+            if !super::dearrow::matching_timestamp(
+                expected,
+                response
+                    .headers()
+                    .get("X-Timestamp")
+                    .and_then(|h| h.to_str().ok()),
+            ) {
+                continue;
+            }
         }
         if response
             .content_length()
@@ -501,6 +520,9 @@ pub fn resize(image: &DynamicImage, width: u32, height: u32, cover: bool) -> Dyn
 }
 
 pub fn cache_key_for_url(url: &str) -> String {
+    if super::dearrow::thumbnail_parts(url).is_some() {
+        return format!("dearrow_{}", opaque_cache_key(url));
+    }
     if let Some(pos) = url.find("/vi/") {
         let rest = &url[pos + 4..];
         if let Some(slash) = rest.find('/') {

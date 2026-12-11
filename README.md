@@ -269,15 +269,30 @@ For large seek/scrub jumps, Yute uses keyframe-oriented IPC seeks and watches MP
 stock OSC can create a seek storm when its draggable seekbar is scrubbed, and direct
 MPV transport can still wedge on an isolated DASH seek even with the safe seekbar.
 With **MPV seekbar** off (the default), Yute uses MPV's upstream `slimbottombar`.
-The playback network engine defaults to `auto`: normal YouTube VODs start on
-Yute's loopback finite-range transport immediately, while live/upcoming and Local
-media stay on direct MPV. If yt-dlp prefers a manifest-only VOD representation,
-Yute selects a finite HTTP representation at the same requested resolution (and
-prefers the same codec) before proxying it. If the range transport still cannot
-load a VOD, Auto retries that media once through direct MPV rather than leaving a
-0:00 failed player. This follows the same useful separation seen in SmartTube
-between buffer policy and network data source instead of trying to fix a slow
-source with more RAM. On `g1qNCcxFWRo` with a 60-second target, direct MPV again
+The playback network engine defaults to `auto`, which uses direct MPV stream
+pairing. Finite-range transport remains an explicit experimental option.
+Enhanced bitrate is enabled by default for direct MPV; it prefers higher
+exposed bitrate within the selected resolution and frame rate, without another
+resolver or decoder. Watch shows live video/audio bitrate, hardware decoding
+and dropped frames when available. Original audio is preferred when identified.
+Use `:audio-only on` for subsequent audio-only playback without video decoding;
+`:audio-only off` restores video. `:repeat on` repeats the selected video and
+`:ab-loop 1:20 2:30` repeats a section; `:ab-loop off` clears the range.
+Loops are delegated to MPV and reset on another video. Video downloads are
+independent of the playback-only audio preference.
+Local resume points and queues persist per account with bounded state.
+Use `:queue shuffle`, `:queue repeat on`, `:subtitles list`,
+`:subtitles <track-id>`, `:sleep 30` or `:sleep off`.
+Sponsor skipping is session opt-in via `:sponsorblock on`; it does not run
+third-party requests by default. `yute --private` launches an isolated temporary
+guest profile without normal saved accounts or history. See
+[configuration](docs/configuration.md) for privacy limitations.
+Use `:speed 1.5` for local per-channel speed, `:chapter next` / `:chapter prev`
+or `:chapter 3` to seek chapters, and `:dearrow` for on-demand community
+branding (optional third-party request). Expired direct playback gets one
+bounded fresh resolution at the requested position. This follows the useful separation
+seen in SmartTube between buffer policy and network data source.
+In an earlier transport comparison on `g1qNCcxFWRo` with a 60-second target, direct MPV
 stalled at 20%; its median reported cache speed was about 0.12 MB/s versus about
 2.3 MB/s through the finite-range path. See
 [`docs/playback-network.md`](docs/playback-network.md) for the sanitized

@@ -25,7 +25,16 @@ pub fn render_input(f: &mut Frame, app: &App, area: Rect) {
     } else if app.focus == Focus::CommandLine {
         ("COMMAND", ":", app.cmd_input.as_str())
     } else {
-        ("SEARCH", "/", app.search_input.as_str())
+        (
+            if app.screen == crate::app::Screen::ChannelView && app.search_origin != Focus::Sidebar
+            {
+                "CHANNEL FILTER"
+            } else {
+                "SEARCH"
+            },
+            "/",
+            app.search_input.as_str(),
+        )
     };
     let label = format!(" {mode}  {prefix}");
     let label_width = (label.width() as u16).min(area.width);
@@ -33,12 +42,31 @@ pub fn render_input(f: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(label).style(app.theme.style("accent").add_modifier(Modifier::BOLD)),
         Rect::new(area.x, area.y, label_width, area.height),
     );
+    let hint = match app.focus {
+        Focus::SearchInput => "Enter search · ↑↓ history · Esc cancel",
+        Focus::CommandLine => "Enter run · Esc cancel",
+        _ => "",
+    };
+    let hint_width = if area.width >= 80 {
+        hint.width().min(u16::MAX as usize) as u16
+    } else {
+        0
+    };
+    let hint_width = hint_width.min(area.width.saturating_sub(label_width + 20));
     let input = Rect::new(
         area.x + label_width,
         area.y,
-        area.width.saturating_sub(label_width),
+        area.width
+            .saturating_sub(label_width + hint_width + u16::from(hint_width > 0)),
         area.height,
     );
+    if hint_width > 0 {
+        f.render_widget(
+            Paragraph::new(super::text::truncate_str(hint, hint_width as usize))
+                .style(app.theme.style("text_dim")),
+            Rect::new(area.right() - hint_width, area.y, hint_width, area.height),
+        );
+    }
     let requested = app.input_cursor.unwrap_or(text.len()).min(text.len());
     let boundary = super::text::grapheme_indices(text)
         .map(|(offset, _)| offset)
@@ -166,12 +194,21 @@ pub fn render_cmdline(f: &mut Frame, app: &App) {
         f.render_widget(block, rect);
         let len = app.search_history.len();
         let selected = app.search_history.selected_index();
+        // Keep the highlighted history entry on screen when moving past
+        // the first visible page.
+        let visible = inner.height as usize;
+        let selected_from_end = selected.map_or(0, |index| len.saturating_sub(index + 1));
+        let start = selected_from_end
+            .saturating_add(1)
+            .saturating_sub(visible)
+            .min(len.saturating_sub(visible));
         let lines = app
             .search_history
             .entries()
             .rev()
-            .take(inner.height as usize)
             .enumerate()
+            .skip(start)
+            .take(visible)
             .map(|(rev, entry)| {
                 let index = len.saturating_sub(1 + rev);
                 let style = if selected == Some(index) {

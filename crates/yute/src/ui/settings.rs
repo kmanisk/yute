@@ -47,15 +47,18 @@ pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Quit key", "Deliberate normal-mode quit binding; empty leaves q unbound."),
     ("Scripts", "auto uses native text for passing probes; T toggles the selected title. Transliteration is approximate."),
     ("Mixes in search", "Hide Mix/radio results in normal Search; Playlists still shows them."),
-    ("Music search bias", "auto requests Videos and a metadata-based 3–20 minute range; M removes this for the query."),
-    ("Network engine", "auto: finite-range transport for normal YouTube videos, direct MPV for live/local. mpv: direct only. proxy: force finite ranges."),
+    ("Music search bias", "auto requests Videos for music queries without excluding durations; M removes the preference."),
+    ("Network engine", "auto and mpv: direct MPV stream pairing. proxy: experimental verified finite-range transport, explicit opt-in."),
     ("Sidebar at startup", "show always opens it; hide keeps it closed; remember restores the last explicit runtime state."),
-    ("Grid density", "auto chooses compact or dense from available terminal height; comfortable keeps the older four-text-line layout."),
+    ("Grid density", "auto uses two-line titles in Search and adjusts other feeds to terminal height; comfortable adds channel metadata."),
     ("Card avatars", "auto shows channel avatars on wide cards outside Channel views; on/off forces the preference."),
     ("Members videos", "show keeps membership videos normal; dim de-emphasises them; hide removes them from feeds. :filter members still selects membership cards when visible."),
     ("Subscriptions strip", "on uses a 3-4 row channel strip when space allows; compact fixes it to 3 rows; off hides it."),
     ("Remember searches", "Persist up to 200 deduplicated search queries per account in the XDG state directory."),
     ("Confirm Home quit", "q on Home asks before exiting. Other routes keep q available for route navigation semantics."),
+    ("Enhanced bitrate", "Prefer highest exposed bitrate at the selected resolution and frame rate. Overrides video codec preference in direct MPV; applies next video."),
+    ("Original audio", "Prefer original-language audio when identified by yt-dlp. Explicit language choices take precedence."),
+    ("Channel speed", "Remember speed changes made in Yute for each identified channel, locally; applies next video."),
 ];
 const RESOLUTIONS: &[&str] = &["480p", "720p", "1080p", "1440p", "2160p", "best"];
 const CACHE_SECONDS: &[u16] = &[10, 20, 30, 45, 60, 90, 120];
@@ -158,6 +161,9 @@ fn value(app: &App, index: usize) -> String {
         46 => app.config.ui.subscriptions_strip.clone(),
         47 => toggle(app.config.search.remember),
         48 => toggle(app.config.ui.confirm_quit),
+        49 => toggle(app.config.playback.enhanced_bitrate),
+        50 => toggle(app.config.playback.prefer_original_audio),
+        51 => toggle(app.config.playback.remember_channel_speed),
         _ => String::new(),
     }
 }
@@ -611,6 +617,13 @@ pub fn cycle_setting(app: &mut App, forward: bool) {
         }
         47 => app.config.search.remember = !app.config.search.remember,
         48 => app.config.ui.confirm_quit = !app.config.ui.confirm_quit,
+        49 => app.config.playback.enhanced_bitrate = !app.config.playback.enhanced_bitrate,
+        50 => {
+            app.config.playback.prefer_original_audio = !app.config.playback.prefer_original_audio
+        }
+        51 => {
+            app.config.playback.remember_channel_speed = !app.config.playback.remember_channel_speed
+        }
 
         _ => return,
     }

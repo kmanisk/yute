@@ -784,7 +784,7 @@ pub fn download_command(
         &yute_core::downloads::Request {
             url: url(card),
             playlist: matches!(card, Card::Playlist(_)),
-            mode: yute_core::downloads::Mode::Exact(cfg.playback.resolved_ytdl_format()),
+            mode: yute_core::downloads::Mode::Video(cfg.playback.resolution_ceiling()),
             ffmpeg: false,
         },
         cfg,

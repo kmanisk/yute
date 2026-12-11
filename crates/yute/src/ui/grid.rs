@@ -11,6 +11,7 @@ use ratatui::Frame;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardDensity {
     Comfortable,
+    Search,
     Compact,
     Dense,
 }
@@ -28,7 +29,7 @@ impl CardDensity {
 
     fn text_rows(self) -> u16 {
         match self {
-            Self::Comfortable => 4,
+            Self::Comfortable | Self::Search => 4,
             Self::Compact => 3,
             Self::Dense => 2,
         }
@@ -44,7 +45,7 @@ impl CardDensity {
     fn target_card_width(self, config: &crate::config::GridConfig) -> u16 {
         match self {
             Self::Comfortable => config.min_card_width.clamp(28, 40),
-            Self::Compact => 24,
+            Self::Compact | Self::Search => 24,
             Self::Dense => 20,
         }
     }
@@ -87,8 +88,39 @@ pub struct GridGeometry {
     row_extra_start: usize,
 }
 impl GridGeometry {
+    pub fn for_app(area: Rect, app: &App) -> Self {
+        if app.screen == crate::app::Screen::Search && app.config.grid.density == "auto" {
+            // Search emphasizes identification, not maximum thumbnail density.
+            // Explicit density and column settings continue to take precedence.
+            Self::with_density(
+                area,
+                &app.config.grid,
+                app.cell_w_px,
+                app.cell_h_px,
+                CardDensity::Search,
+            )
+        } else {
+            Self::new(area, &app.config.grid, app.cell_w_px, app.cell_h_px)
+        }
+    }
+
     pub fn new(area: Rect, config: &crate::config::GridConfig, cell_w: f32, cell_h: f32) -> Self {
-        let density = CardDensity::resolve(config, area.height);
+        Self::with_density(
+            area,
+            config,
+            cell_w,
+            cell_h,
+            CardDensity::resolve(config, area.height),
+        )
+    }
+
+    fn with_density(
+        area: Rect,
+        config: &crate::config::GridConfig,
+        cell_w: f32,
+        cell_h: f32,
+        density: CardDensity,
+    ) -> Self {
         let columns = column_count_for(area.width, config, density);
         let gutters = 2 * columns.saturating_sub(1) as u16;
         let usable = area.width.saturating_sub(1 + gutters);
@@ -185,7 +217,7 @@ pub fn selection_scroll(
 }
 
 pub fn prepare_viewport(app: &mut App, area: Rect) -> GridGeometry {
-    let geometry = GridGeometry::new(area, &app.config.grid, app.cell_w_px, app.cell_h_px);
+    let geometry = GridGeometry::for_app(area, app);
     let total_items = app.filtered_count();
     let num_cols = geometry.columns;
     let visible_rows = geometry.visible_rows;
@@ -217,7 +249,7 @@ pub fn render_grid(f: &mut Frame, app: &mut App, area: Rect) {
             .style(app.theme.style("text_dim"));
         f.render_widget(p, area);
         if app.is_loading && area.height >= 10 {
-            let geometry = GridGeometry::new(area, &app.config.grid, app.cell_w_px, app.cell_h_px);
+            let geometry = GridGeometry::for_app(area, app);
             let widths = distributed_column_widths(area.width, geometry.columns);
             let mut x = area.x;
             for width in widths {
@@ -368,7 +400,9 @@ fn render_grid_card(
     let is_channel = matches!(card, Card::Channel(_));
     let channel_implied = app.screen == crate::app::Screen::ChannelView;
     let effective_title_h = if is_channel { 1 } else { title_h };
-    let separate_channel = density == CardDensity::Comfortable && !channel_implied && !is_channel;
+    let separate_channel = matches!(density, CardDensity::Comfortable | CardDensity::Search)
+        && !channel_implied
+        && !is_channel;
     let text_rows = if is_channel {
         2
     } else {
@@ -537,7 +571,7 @@ fn render_grid_card(
     let normal_text = if is_selected {
         app.theme.style("selection")
     } else {
-        app.theme.style("text_dim").add_modifier(Modifier::DIM)
+        app.theme.style("text")
     };
     let title_style = if is_selected {
         let style = app.theme.style("selection").add_modifier(Modifier::BOLD);
@@ -609,8 +643,17 @@ fn render_grid_card(
         Card::Video(v) => {
             if separate_channel && next_y < area.bottom() {
                 f.render_widget(
-                    Paragraph::new(truncate_str(&v.channel, area.width as usize))
-                        .style(normal_text),
+                    Paragraph::new(truncate_str(
+                        &if v.channel.trim().is_empty() {
+                            "Uploader unknown".to_owned()
+                        } else if v.verified {
+                            format!("{} [v]", v.channel)
+                        } else {
+                            v.channel.clone()
+                        },
+                        area.width as usize,
+                    ))
+                    .style(secondary),
                     Rect::new(area.x, next_y, area.width, 1),
                 );
                 next_y += 1;
