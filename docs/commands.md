@@ -7,6 +7,7 @@ Press `:` to enter command mode. Up/Down and Ctrl-p/Ctrl-n navigate 200-entry pr
 | Command | Aliases | Description |
 | --- | --- | --- |
 | `:subtitles [list\|off\|next\|track-id]` | `:subs-track` | List or select available MPV subtitle tracks. |
+| `:chat load\|hide\|unload` | — | Control optional MPV chat replay. |
 | `:sponsorblock on\|off` | — | Opt in to sponsor-segment skipping for this session; sends public video IDs to SponsorBlock. |
 | `:sleep <minutes>\|off` | — | Stop playback after 1–1440 minutes, or cancel the timer. |
 | `:repeat on\|off` | — | Repeat the current video until disabled or a different video is opened. |

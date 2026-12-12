@@ -101,6 +101,7 @@ impl Default for KeyConfig {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GeneralConfig {
     #[serde(default)]
     pub start_anonymous: bool,
@@ -134,6 +135,7 @@ impl Default for GeneralConfig {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BackendConfig {
     #[serde(default = "default_auth")]
     pub auth: String,
@@ -849,6 +851,28 @@ mod migration_tests {
         );
         assert!(old.join("auth.json").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn partial_general_and_backend_preserve_explicit_playback_settings() {
+        let config = Config::parse_checked(
+            r#"
+[general]
+start_anonymous = true
+[backend]
+auth = "guest"
+[playback]
+adaptive_buffering = true
+stream_cache_seconds = 20
+max_resolution = "360p"
+"#,
+        )
+        .unwrap();
+        assert!(config.general.start_anonymous);
+        assert!(config.playback.adaptive_buffering);
+        assert_eq!(config.playback.max_resolution, "360p");
+        assert_eq!(config.backend.order, BackendConfig::default().order);
+        assert!(Config::parse_checked("[playback]\nadaptive_buffering = 123").is_err());
     }
 
     #[test]

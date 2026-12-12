@@ -328,6 +328,12 @@ State transactions use nonblocking advisory locks; a separate active-transfer lo
 
 [playback] mpris = true explicitly loads a supported system mpv-mpris plugin when available in the dedicated MPV profile. The plugin provides MPV media controls through D-Bus; Yute's separate queue is not an MPV playlist. This is optional and disabled by default; custom user MPV profiles remain under user control.
 
-[playback] adaptive_buffering = true enables opt-in adaptive readahead for remote media in the dedicated profile. After sustained healthy cache/throughput telemetry, the horizon may fall to half the configured ceiling (minimum five seconds); buffering stalls restore the ceiling. The configured byte caps remain unchanged. The policy is sampled during existing playback ticks and introduces no idle timer. Live horizon reduction is not yet qualified; this feature remains experimental and disabled by default.
+[playback] adaptive_buffering = true enables opt-in adaptive readahead for remote media in the dedicated profile. After sustained healthy cache/throughput telemetry, the horizon may fall to half the configured ceiling (minimum five seconds); buffering stalls restore the ceiling. The configured byte caps remain unchanged. The policy is sampled during existing playback ticks and introduces no idle timer. Live horizon reduction was verified with a corrected configuration in 0.1.3 development; the feature remains opt-in.
 
 [keys.normal] and [keys.watch] allow single-character contextual overrides, e.g. j = "down" or p = "pause" in Watch. [keys.shortcuts] accepts additional Alt-letter aliases. Safe named navigation/playback actions are supported; quit, count, modal, text-entry and reserved Vim prefix keys are intentionally protected. Keyboard help includes configured overrides.
+
+### Chat and SponsorBlock (0.1.3)
+
+Use :chat load, :chat hide or :chat unload to control an installed youtube-chat.lua plugin from Yute. With a dedicated profile, chat requires [chat] mode = "script"; :chat is unavailable in private mode. The optional plugin can read a local replay sidecar or request an available remote replay. Use yute setup-mpv to install recommended scripts explicitly. Dedicated profiles do not auto-load unrelated Lua or duplicate SponsorBlock scripts; known quality/reload helpers remain available in the non-Intel profile. User-selected custom MPV profiles remain under user control.
+
+Native :sponsorblock on skips sponsor segments with an exact seek, while ordinary navigation retains fast keyframe seeks. Backward keyboard/command seeks can rearm future segments. Partial general and backend configuration tables inherit their normal defaults.

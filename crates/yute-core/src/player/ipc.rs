@@ -183,6 +183,7 @@ pub enum IpcCommand {
     Play,
     Pause,
     Seek(f64, bool), // (secs, is_relative)
+    SeekExact(f64),
     SetVolume(f64),
     AdjustVolume(f64),
     SetSpeed(f64),
@@ -190,6 +191,7 @@ pub enum IpcCommand {
     CycleSubtitle,
     ToggleFullscreen,
     ToggleStats,
+    ChatBinding(&'static str),
     Stop,
 }
 
@@ -371,6 +373,7 @@ impl MpvIpc {
                                 if direct_youtube_url(url) {
                                     let target = requested_seek_target.unwrap_or(status.time_pos).max(0.0);
                                     direct_refresh_attempted = true;
+                                    expires_at = None;
                                     pause_after_load = status.paused;
                                     status.file_loaded = false;
                                     recovery.phase = super::network::Phase::Refreshing;
@@ -469,6 +472,10 @@ impl MpvIpc {
                                 requested_seek_target=Some(secs.max(0.0));
                                 json!({ "command": ["seek", secs, "absolute+keyframes"] })
                             },
+                            IpcCommand::SeekExact(secs) => {
+                                requested_seek_target=Some(secs.max(0.0));
+                                json!({"command":["seek",secs,"absolute+exact"]})
+                            },
                             IpcCommand::SetVolume(v) => json!({ "command": ["set_property", "volume", v] }),
                             IpcCommand::AdjustVolume(dv) => json!({ "command": ["add", "volume", dv] }),
                             IpcCommand::SetSpeed(s) => json!({ "command": ["set_property", "speed", s] }),
@@ -476,6 +483,7 @@ impl MpvIpc {
                             IpcCommand::CycleSubtitle => json!({ "command": ["cycle", "sub-visibility"] }),
                             IpcCommand::ToggleFullscreen => json!({ "command": ["cycle", "fullscreen"] }),
                             IpcCommand::ToggleStats => json!({ "command": ["script-binding", "stats/display-stats-toggle"] }),
+                            IpcCommand::ChatBinding(binding) => json!({ "command": ["script-binding", binding] }),
                             IpcCommand::Stop => json!({ "command": ["stop"] }),
                         };
                         if is_load {
@@ -625,6 +633,7 @@ impl MpvIpc {
                                                         if retryable_direct_failure(url, loaded_once, error) {
                                                             let target = requested_seek_target.unwrap_or(status.time_pos).max(0.0);
                                                             direct_refresh_attempted = true;
+                                                            expires_at = None;
                                                             pause_after_load = status.paused;
                                                             status.file_loaded = false;
                                                             status.playback_error = None;

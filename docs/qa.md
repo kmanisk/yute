@@ -238,3 +238,11 @@ Final RC3: 324 passed, zero failures, eight opt-in ignored; strict Clippy, locke
 ## 0.1.2
 
 Version correction of the tested 0.2.0-rc.4 code, with no functional changes. Adaptive buffering remains experimental and disabled by default; Hybrid/battery, expired-stream injection, live SponsorBlock and chat replay qualification remain deferred.
+
+## 0.1.3-rc.3
+
+328 workspace tests, zero failures, eight opt-in ignored. Strict Clippy, locked optimized build and final isolated integration passed. The earlier adaptive test failure was traced to invalid partial configuration; corrected 0.1.2 and RC1 live tests both reduced the MPV cache horizon from 20 to 10 seconds. Expired CDN stall/pause/retry is verified by fake IPC, not genuine expired signed-URL injection. Real public SponsorBlock skip now uses exact seeking and cleared the segment end; local chat parser/controls verified using an instrumented isolated copy of the installed Lua plugin, not a live remote chat replay. Actual Hybrid/battery and remote chat replay remain unqualified.
+
+## 0.1.3
+
+Promotes the qualified RC3 playback and configuration fixes. No functional changes from RC3. Remote chat availability, genuine expired signed-CDN injection and Hybrid-mode battery comparison remain unqualified. Adaptive buffering remains opt-in.

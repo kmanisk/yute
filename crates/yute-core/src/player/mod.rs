@@ -284,17 +284,23 @@ impl Player {
                 if !cfg.playback.osd_bar {
                     cmd.arg("--osc=no");
                 }
-                // Only the existing, explicitly selected chat integration is loaded.
-                // Native Rust SponsorBlock remains the sole sponsor-skip owner.
-                let chat = self.profile.dir.join("scripts/youtube-chat.lua");
-                if cfg.chat.mode == "script" && chat.is_file() {
-                    cmd.arg(format!("--script={}", chat.display()))
-                        .arg("--script-opts-append=mpv-youtube-chat-auto-load=no");
-                }
             } else {
                 cmd.arg(format!("--config-dir={}", self.profile.dir.display()))
                     .arg(format!("--hwdec={hwdec}"))
                     .arg("--vo=gpu-next");
+                // Keep the known dedicated helper scripts, never auto-load a second
+                // SponsorBlock implementation or an unselected chat script.
+                cmd.arg("--load-scripts=no");
+                for name in ["quality-menu.lua", "reload.lua"] {
+                    let script = self.profile.dir.join("scripts").join(name);
+                    if script.is_file() {
+                        cmd.arg(format!("--script={}", script.display()));
+                    }
+                }
+            }
+            let chat = self.profile.dir.join("scripts/youtube-chat.lua");
+            if cfg.chat.mode == "script" && chat.is_file() {
+                cmd.arg(format!("--script={}", chat.display()));
             }
             cmd.arg("--cache=yes")
                 // Keep a bounded but generous seek cache. Large YouTube DASH
@@ -320,6 +326,8 @@ impl Player {
                 .arg("--stream-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_streamed=1,reconnect_delay_max=2,reconnect_max_retries=6,reconnect_delay_total_max=12")
                 .arg("--demuxer-seekable-cache=yes")
                 .arg("--script-opts=osc-seekbarkeyframes=yes")
+                .arg("--script-opts-append=mpv-youtube-chat-auto-load=no")
+                .arg("--script-opts-append=youtube_chat-auto-load=no")
                 .arg("--hr-seek=no");
 
             if !cfg.playback.osd_bar {
@@ -328,7 +336,7 @@ impl Player {
                 // slimbottombar keeps the OSC transport controls but upstream disables
                 // the draggable seekbar for this layout. Users can opt back into the
                 // full stock seekbar with the existing MPV seekbar setting.
-                cmd.arg("--script-opts=osc-layout=slimbottombar")
+                cmd.arg("--script-opts-append=osc-layout=slimbottombar")
                     .arg("--osd-bar=no");
             }
         }

@@ -1768,16 +1768,16 @@ async fn handle_key_event(
                 app.player.send_command(IpcCommand::TogglePause);
             }
             Action::SeekBack5 => {
-                app.player.send_command(IpcCommand::Seek(-5.0, true));
+                send_player_command(app, IpcCommand::Seek(-5.0, true));
             }
             Action::SeekForward5 => {
-                app.player.send_command(IpcCommand::Seek(5.0, true));
+                send_player_command(app, IpcCommand::Seek(5.0, true));
             }
             Action::SeekBack30 => {
-                app.player.send_command(IpcCommand::Seek(-30.0, true));
+                send_player_command(app, IpcCommand::Seek(-30.0, true));
             }
             Action::SeekForward30 => {
-                app.player.send_command(IpcCommand::Seek(30.0, true));
+                send_player_command(app, IpcCommand::Seek(30.0, true));
             }
             Action::VolumeUp => {
                 app.player.send_command(IpcCommand::AdjustVolume(5.0));
@@ -1800,6 +1800,9 @@ async fn handle_key_event(
             Action::NavForwardHistory => {
                 app.nav_forward();
                 ensure_screen_loaded(app, tx.clone());
+            }
+            Action::ToggleChat => {
+                dispatch_command(app, AppCommand::Chat("hide".into()), tx.clone());
             }
             Action::ToggleStats => {
                 dispatch_command(app, AppCommand::Stats, tx.clone());
@@ -6060,6 +6063,28 @@ fn dispatch_command(app: &mut App, command: yute::commands::Command, tx: Sender<
                 app.status_text = "Play a video first".into();
             }
         }
+        Command::Chat(action) => {
+            if app.private_session {
+                app.status_text = "Chat replay is disabled in private browsing".into();
+            } else if app.config.chat.mode != "script" || !app.player.has_session() {
+                app.status_text = "Start playback with chat script enabled first".into();
+            } else if !app.config.playback.use_user_mpv_config
+                && !yute::config::config_dir()
+                    .join("mpv/scripts/youtube-chat.lua")
+                    .is_file()
+            {
+                app.status_text = "Chat script not installed; see yute setup-mpv".into();
+            } else {
+                let binding = match action.as_str() {
+                    "load" => "youtube_chat/load-chat",
+                    "hide" => "youtube_chat/chat-hidden",
+                    "unload" => "youtube_chat/unload-chat",
+                    _ => return,
+                };
+                app.player.send_command(IpcCommand::ChatBinding(binding));
+                app.status_text = format!("Chat replay: {action} requested in MPV");
+            }
+        }
         Command::SponsorBlock(enabled) => {
             if app.private_session {
                 app.status_text = "SponsorBlock is disabled in private browsing".into();
@@ -7079,6 +7104,18 @@ fn jump_chapter(app: &mut App, action: &str) {
 
 fn send_player_command(app: &mut App, command: IpcCommand) {
     if app.player.is_alive() {
+        if let IpcCommand::Seek(seconds, relative) = &command {
+            if let Some(tracker) = &mut app.sponsor_tracker {
+                let target = if *relative {
+                    app.player.status.time_pos + seconds
+                } else {
+                    *seconds
+                };
+                if target < app.player.status.time_pos {
+                    tracker.on_manual_seek(target.max(0.0));
+                }
+            }
+        }
         app.player.send_command(command);
     } else {
         app.status_text = "MPV is not active — select a video and use :play".into();

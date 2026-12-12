@@ -1429,10 +1429,9 @@ r retry · :account",
                     if let Some((target, msg)) = tracker.check_position(self.player.status.time_pos)
                     {
                         if target < self.player.status.duration {
-                            self.player
-                                .send_command(yute_core::player::ipc::IpcCommand::Seek(
-                                    target, false,
-                                ));
+                            self.player.send_command(
+                                yute_core::player::ipc::IpcCommand::SeekExact(target),
+                            );
                             self.status_text = msg;
                             dirty = true;
                         }

@@ -601,3 +601,102 @@ async fn initial_youtube_load_failure_retries_once_and_preserves_position() {
     assert!(!status.file_loaded);
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn expired_cdn_stall_refreshes_once_at_playback_position() {
+    let dir = TestDir::new();
+    let path = dir.0.join("expired.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let url = "https://www.youtube.com/watch?v=VOLKJJvfAbg";
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        for _ in 0..30 {
+            let _ = lines.next_line().await.unwrap().unwrap();
+        }
+        let initial: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(initial["command"][1], url);
+        writer.write_all(b"{\"event\":\"file-loaded\"}\n{\"event\":\"property-change\",\"name\":\"time-pos\",\"data\":73.5}\n{\"event\":\"property-change\",\"name\":\"stream-path\",\"data\":\"https://r1.googlevideo.com/videoplayback?expire=1\"}\n{\"event\":\"property-change\",\"name\":\"pause\",\"data\":true}\n{\"event\":\"property-change\",\"name\":\"paused-for-cache\",\"data\":true}\n").await.unwrap();
+        let unpause: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(unpause["command"][0], "set_property");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1100), lines.next_line())
+                .await
+                .is_err(),
+            "must not refresh while paused"
+        );
+        writer
+            .write_all(b"{\"event\":\"property-change\",\"name\":\"pause\",\"data\":false}\n")
+            .await
+            .unwrap();
+        let reload: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(3), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reload["command"][0], "loadfile");
+        assert_eq!(reload["command"][1], url);
+        assert_eq!(reload["command"][4]["start"], "73.5");
+        writer
+            .write_all(
+                b"{\"event\":\"end-file\",\"reason\":\"error\",\"file_error\":\"HTTP 403\"}\n",
+            )
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1100), lines.next_line())
+                .await
+                .is_err(),
+            "must not retry twice"
+        );
+    });
+    let (tx, mut rx) = channel(64);
+    let ipc = MpvIpc::start(path, tx, Arc::new(AtomicBool::new(true))).unwrap();
+    ipc.send(IpcCommand::LoadFile(url.into())).unwrap();
+    let status =
+        status_matching(&mut rx, |s| s.recovery == super::network::Phase::Refreshing).await;
+    assert!(!status.file_loaded);
+    let status = status_matching(&mut rx, |s| s.playback_error.is_some()).await;
+    assert!(status.playback_error.unwrap().contains("403"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn exact_sponsor_seek_keeps_normal_keyframe_seek() {
+    let dir = TestDir::new();
+    let path = dir.0.join("exact.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, _) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        for _ in 0..30 {
+            let _ = lines.next_line().await.unwrap().unwrap();
+        }
+        for expected in [
+            json!(["seek", 28.0, "absolute+keyframes"]),
+            json!(["seek", 35.662, "absolute+exact"]),
+            json!(["script-binding", "youtube_chat/load-chat"]),
+        ] {
+            let value: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(value["command"], expected);
+        }
+    });
+    let (tx, _rx) = channel(32);
+    let ipc = MpvIpc::start(path, tx, Arc::new(AtomicBool::new(true))).unwrap();
+    ipc.send(IpcCommand::Seek(28.0, false)).unwrap();
+    ipc.send(IpcCommand::SeekExact(35.662)).unwrap();
+    ipc.send(IpcCommand::ChatBinding("youtube_chat/load-chat"))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
