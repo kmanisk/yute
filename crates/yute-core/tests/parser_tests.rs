@@ -972,3 +972,15 @@ fn channel_details_extract_description_count_join_and_notification() {
         Some("SUBSCRIPTION_NOTIFICATION_STATE_ALL")
     );
 }
+
+#[test]
+fn watch_later_membership_requires_explicit_unambiguous_server_option() {
+    use yute_core::backend::parse::playlist_membership;
+    for (state, expected) in [("ALL", Some(true)), ("NONE", Some(false)), ("SOME", None)] {
+        let data = serde_json::json!({"option":{"playlistAddToOptionRenderer":{"playlistId":"WL","containsSelectedVideos":state}}});
+        assert_eq!(playlist_membership(&data, "WL"), expected);
+    }
+    assert_eq!(playlist_membership(&serde_json::json!({}), "WL"), None);
+    let conflicting = serde_json::json!([{"playlistAddToOptionRenderer":{"playlistId":"WL","containsSelectedVideos":"ALL"}},{"playlistAddToOptionRenderer":{"playlistId":"WL","containsSelectedVideos":"NONE"}}]);
+    assert_eq!(playlist_membership(&conflicting, "WL"), None);
+}

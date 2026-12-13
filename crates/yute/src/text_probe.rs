@@ -148,6 +148,14 @@ pub async fn run(cached: bool) -> Probe {
             }
         }
     }
+    // The interactive renderer owns all visible cells. Uncached measurement
+    // writes glyph samples and moves the cursor, so reserve it for the explicit
+    // doctor/text-probe command rather than racing the live search prompt.
+    if cached {
+        restore();
+        p.install();
+        return p;
+    }
     let row = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(1);
     for &(script, s) in SAMPLES {
         // Reserve the bottom status row; normal keys stay with the input owner.

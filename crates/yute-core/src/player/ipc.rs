@@ -82,8 +82,54 @@ fn subtitle_tracks(data: Option<&Value>) -> Vec<SubtitleTrack> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortsControl {
+    Next,
+    Previous,
+    Exit,
+}
+
+/// Yute-scoped player controls. The IPC event carries the loaded media identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerControl {
+    Like,
+    Dislike,
+    Save,
+    Remove,
+    Playlist,
+    Subscribe,
+    Queue,
+    Bookmark,
+    Quality,
+    Chat,
+    Help,
+}
+impl PlayerControl {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "like" => Self::Like,
+            "dislike" => Self::Dislike,
+            "save" => Self::Save,
+            "remove" => Self::Remove,
+            "playlist" => Self::Playlist,
+            "subscribe" => Self::Subscribe,
+            "queue" => Self::Queue,
+            "bookmark" => Self::Bookmark,
+            "quality" => Self::Quality,
+            "chat" => Self::Chat,
+            "help" => Self::Help,
+            _ => return None,
+        })
+    }
+}
+pub const PLAYER_BINDINGS: &str = "+ script-message yute-action like\n= script-message yute-action like\n- script-message yute-action dislike\nw script-message yute-action save\nW script-message yute-action remove\ns script-message yute-action playlist\nS script-message yute-action subscribe\na script-message yute-action queue\nB script-message yute-action bookmark\nAlt+q script-message yute-action quality\nH script-message yute-action chat\n? script-message yute-action help";
+
 #[derive(Clone, Debug, Default)]
 pub struct PlaybackStatus {
+    pub shorts_control: Option<(u64, ShortsControl)>,
+    pub subtitle_toggle_count: u64,
+    pub player_control: Option<(u64, PlayerControl, String)>,
+    pub shorts_preloaded: bool,
     pub title: String,
     pub time_pos: f64,
     pub duration: f64,
@@ -192,6 +238,16 @@ pub enum IpcCommand {
     ToggleFullscreen,
     ToggleStats,
     ChatBinding(&'static str),
+    DefineShortsBindings,
+    DefineSubtitleBindings,
+    DefinePlayerBindings,
+    EnablePlayerBindings,
+    ShowText(String, u64),
+    LiveChatOverlay(Option<String>),
+    EnableSubtitleBindings,
+    AddSubtitle(String),
+    PreloadShorts(Vec<String>, String, Option<&'static str>),
+    EnableShortsBindings,
     Stop,
 }
 
@@ -338,6 +394,10 @@ impl MpvIpc {
             let mut watchdog_ticker = tokio::time::interval(Duration::from_secs(1));
             let mut current_media: Option<(String, Option<String>)> = None;
             let mut active_proxy: Option<super::proxy::Session> = None;
+            let mut preloads: Vec<(String, super::proxy::Session)> = Vec::new();
+            let mut preload_selector = String::new();
+            let mut preload_sort = None;
+
             let mut selector = String::from("bestvideo+bestaudio/best");
             let mut recovery = super::network::Recovery::default();
             let mut requested_seek_target: Option<f64> = None;
@@ -446,6 +506,39 @@ impl MpvIpc {
                                 log_ipc_event("Command: loadfile replace at requested position (source redacted)");
                                 json!({ "command": ["loadfile", url, "replace", -1, {"start": start.to_string()}], "request_id": 1 })
                             }
+                            IpcCommand::PreloadShorts(ids, requested_selector, sort) => {
+                                if preload_selector != requested_selector || preload_sort != sort {
+                                    preloads.clear();
+                                    preload_selector = requested_selector;
+                                    preload_sort = sort;
+                                }
+                                if engine != super::network::Engine::Auto {
+                                    preloads.clear();
+                                    continue;
+                                }
+                                let ids: Vec<_> = ids.into_iter().filter(|id| super::diagnostics::video_id(id).ok().as_ref()==Some(id)).take(3).collect();
+                                preloads.retain(|(id,_)| ids.contains(id));
+                                for id in ids {
+                                    if !preloads.iter().any(|(key,_)| key==&id) {
+                                        if let Ok(session)=super::proxy::Session::youtube_preloaded(id.clone(),preload_selector.clone(),preload_sort) {
+                                            preloads.push((id,session));
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            IpcCommand::DefinePlayerBindings => json!({"command":["define-section","yute-actions",PLAYER_BINDINGS,"force"]}),
+                            IpcCommand::EnablePlayerBindings => json!({"command":["enable-section","yute-actions"]}),
+                            IpcCommand::ShowText(text, ms) => json!({"command":["show-text",text,ms,1]}),
+                            IpcCommand::LiveChatOverlay(text) => {
+                                if let Some(text)=text {json!({"command":["osd-overlay",17501,"ass-events",text,1280,720,10]})}
+                                else {json!({"command":["osd-overlay",17501,"none","",0,0,0]})}
+                            }
+                            IpcCommand::DefineSubtitleBindings => json!({"command":["define-section","yute-subtitles","c script-message yute-subtitle toggle\nC script-message yute-subtitle toggle","force"]}),
+                            IpcCommand::EnableSubtitleBindings => json!({"command":["enable-section","yute-subtitles"]}),
+                            IpcCommand::AddSubtitle(path) => json!({"command":["sub-add",path,"select","English captions","en"]}),
+                            IpcCommand::DefineShortsBindings => json!({"command":["define-section","yute-shorts","j script-message yute-shorts next\nDOWN script-message yute-shorts next\nk script-message yute-shorts previous\nUP script-message yute-shorts previous\nESC script-message yute-shorts exit","force"]}),
+                            IpcCommand::EnableShortsBindings => json!({"command":["enable-section","yute-shorts"]}),
                             IpcCommand::SetProperty(name, value) => {if name=="ytdl-format" {if let Some(f)=value.as_str(){selector=f.to_string();}} json!({"command":["set_property",name,value]})},
                             IpcCommand::ChangeQuality(format, url, start, paused) => {
                                 pause_after_load = paused;
@@ -490,7 +583,24 @@ impl MpvIpc {
                           status.eof_reached=false;status.loaded_source=None;status.subtitle_tracks.clear();
                           active_proxy=None;status.proxy_active=false;proxy_bypassed=false;
                           direct_refresh_attempted=false;loaded_once=false;expires_at=None;
-                          if engine==super::network::Engine::Proxy
+                          status.shorts_preloaded=false;
+                          // Promote only a fully buffered matching session.
+                          let warm = current_media.as_ref().and_then(|(url,format)| {
+                              let id=super::diagnostics::video_id(url).ok()?;
+                              let selected=format.as_deref().unwrap_or(&selector);
+                              if selected!=preload_selector {return None;}
+                              let pos=preloads.iter().position(|(key,_)| key==&id)?;
+                              let (_,session)=preloads.remove(pos);
+                              session.is_preloaded().then_some(session)
+                          });
+                          if let Some(session)=warm {
+                              cmd_json=proxy_load(&session,status.time_pos,status.paused);
+                              active_proxy=Some(session);
+                              recovery.proxy_started();
+                              status.proxy_active=true;
+                              status.shorts_preloaded=true;
+                              status.recovery=super::network::Phase::Proxy;
+                          } else if engine==super::network::Engine::Proxy
                             || (engine==super::network::Engine::Auto && prefer_proxy_initial) {
                             if let Some((url,format))=&current_media {
                               if let Ok(id)=super::diagnostics::video_id(url) {
@@ -518,7 +628,7 @@ impl MpvIpc {
                             }
                           }
                         }
-                        if matches!(cmd_json["command"][0].as_str(),Some("stop")){active_proxy=None;status.proxy_active=false;current_media=None;expires_at=None;loaded_once=false;status.eof_reached=false;status.loaded_source=None;status.subtitle_tracks.clear();}
+                        if matches!(cmd_json["command"][0].as_str(),Some("stop")){preloads.clear();status.shorts_preloaded=false;active_proxy=None;status.proxy_active=false;current_media=None;expires_at=None;loaded_once=false;status.eof_reached=false;status.loaded_source=None;status.subtitle_tracks.clear();}
                         if writer.write_all(format!("{cmd_json}\n").as_bytes()).await.is_err()
                             || writer.flush().await.is_err() {
                             status.playback_error = Some("MPV IPC command write failed".into());
@@ -539,6 +649,34 @@ impl MpvIpc {
                                     }
                                     if let Some(event) = val.get("event").and_then(|e| e.as_str()) {
                                         match event {
+                                            "client-message" => {
+                                                if let Some(args) = val.get("args").and_then(Value::as_array) {
+                                                    if args.len()==2 && args[0].as_str()==Some("yute-action") {
+                                                        if let (Some(control),Some(source))=(args[1].as_str().and_then(PlayerControl::parse),status.loaded_source.clone()) {
+                                                            let seq=status.player_control.as_ref().map_or(1,|(seq,_,_)|seq.wrapping_add(1));
+                                                            status.player_control=Some((seq,control,source));
+                                                            let _=tx_status.send(status.clone()).await;
+                                                        }
+                                                    }
+                                                    if args.len()==2 && args[0].as_str()==Some("yute-subtitle") && args[1].as_str()==Some("toggle") {
+                                                        status.subtitle_toggle_count=status.subtitle_toggle_count.wrapping_add(1);
+                                                        let _=tx_status.send(status.clone()).await;
+                                                    }
+                                                    if args.len() == 2 && args[0].as_str() == Some("yute-shorts") {
+                                                        let control = match args[1].as_str() {
+                                                            Some("next") => Some(ShortsControl::Next),
+                                                            Some("previous") => Some(ShortsControl::Previous),
+                                                            Some("exit") => Some(ShortsControl::Exit),
+                                                            _ => None,
+                                                        };
+                                                        if let Some(control) = control {
+                                                            let seq = status.shorts_control.map_or(1, |(seq,_)|seq.wrapping_add(1));
+                                                            status.shorts_control = Some((seq,control));
+                                                            let _ = tx_status.send(status.clone()).await;
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             "file-loaded" => {
                                                 status.playback_error = None;
                                                 log_ipc_event("Event: file-loaded");
@@ -616,6 +754,7 @@ impl MpvIpc {
                                                         proxy_bypassed = true;
                                                         recovery = super::network::Recovery::default();
                                                         status.proxy_active = false;
+                                                        status.shorts_preloaded = false;
                                                         status.recovery = super::network::Phase::Direct;
                                                         status.playback_error = None;
                                                         status.file_loaded = false;

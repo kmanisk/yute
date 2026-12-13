@@ -56,8 +56,11 @@ pub fn width_for(app: &App) -> u16 {
     }
     let widest = SIDEBAR_ITEMS
         .iter()
-        .map(|(name, _, hint)| {
-            name.width() + hint.width() + 2 + Icon::Home.glyph(app.config.icons()).width() + 5
+        .enumerate()
+        .map(|(i, (name, _, hint))| {
+            // Actual icon label, marker, hint separator and Pane's two-cell
+            // inset on both sides. Use the same widths as row rendering.
+            ICONS[i].label(app.config.icons(), name).width() + hint.width() + 3 + 4
         })
         .max()
         .unwrap_or(20);
@@ -104,7 +107,8 @@ fn row<'a>(
     } else {
         "  "
     };
-    let hint = if width >= label.width().saturating_add(hint.width() + 3) {
+    // Reserve the hint even if a narrow pane needs to shorten the label.
+    let hint = if width >= hint.width().saturating_add(4) {
         hint
     } else {
         ""
@@ -205,6 +209,43 @@ pub fn render_sidebar(f: &mut Frame, app: &App, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn subscription_hint_survives_all_icon_modes() {
+        use ratatui::{backend::TestBackend, Terminal};
+        for icons in ["nerd", "unicode", "ascii", "none"] {
+            let mut config = crate::config::Config::default();
+            config.general.icons = icons.into();
+            let mut app = App::new(config, ratatui_image::picker::Picker::halfblocks());
+            app.sidebar_expanded = true;
+            app.screen = Screen::Subscriptions;
+            let width = width_for(&app);
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal
+                .draw(|f| render_sidebar(f, &app, f.area()))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<String> = (0..24)
+                .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+                .collect();
+            assert!(
+                rows.iter()
+                    .any(|r| r.contains("Subscriptions") && r.contains("gs")),
+                "{icons}: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_row_preserves_shortcut() {
+        let app = App::new(
+            crate::config::Config::default(),
+            ratatui_image::picker::Picker::halfblocks(),
+        );
+        let line = row(&app, "Subscriptions", "gs", true, false, 12);
+        assert_eq!(line.spans.last().unwrap().content, "gs");
+        assert_eq!(line.width(), 12);
+    }
+
     #[test]
     fn viewport_keeps_selection_visible_and_is_bounded() {
         assert_eq!(visual_row(0), 1);

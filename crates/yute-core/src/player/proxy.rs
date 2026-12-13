@@ -5,7 +5,10 @@ use async_trait::async_trait;
 use futures_util::{stream::FuturesOrdered, StreamExt};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -48,12 +51,14 @@ pub trait Source: Send + Sync {
 pub struct Youtube {
     id: String,
     selector: AsyncMutex<String>,
+    sort: Option<&'static str>,
 }
 impl Youtube {
     pub fn new(id: String, selector: String) -> Self {
         Self {
             id,
             selector: AsyncMutex::new(selector),
+            sort: None,
         }
     }
 }
@@ -289,12 +294,15 @@ impl Source for Youtube {
             "1",
             "--format",
             &selector,
-            "--",
-        ])
-        .arg(format!("https://www.youtube.com/watch?v={}", self.id))
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        ]);
+        if let Some(sort) = self.sort {
+            cmd.args(["--format-sort", sort, "--format-sort-force"]);
+        }
+        cmd.arg("--")
+            .arg(format!("https://www.youtube.com/watch?v={}", self.id))
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         let output = tokio::time::timeout(Duration::from_secs(45), cmd.output())
             .await
             .map_err(|_| anyhow!("Proxy resolution timed out"))?
@@ -504,12 +512,28 @@ pub struct Session {
     token: String,
     task: JoinHandle<()>,
     cancel: CancellationToken,
+    preloaded: Arc<AtomicBool>,
 }
 impl Session {
     pub fn youtube(id: String, selector: String) -> Result<Self> {
         Self::start(Arc::new(Youtube::new(id, selector)))
     }
+    pub fn youtube_preloaded(
+        id: String,
+        selector: String,
+        sort: Option<&'static str>,
+    ) -> Result<Self> {
+        let mut source = Youtube::new(id, selector);
+        source.sort = sort;
+        Self::start_warm(Arc::new(source), true)
+    }
+    pub fn is_preloaded(&self) -> bool {
+        self.preloaded.load(Ordering::Acquire)
+    }
     pub fn start(source: Arc<dyn Source>) -> Result<Self> {
+        Self::start_warm(source, false)
+    }
+    fn start_warm(source: Arc<dyn Source>, preload: bool) -> Result<Self> {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -534,6 +558,8 @@ impl Session {
                 .redirect(reqwest::redirect::Policy::limited(3))
                 .build()?,
         });
+        let preloaded = Arc::new(AtomicBool::new(false));
+        let ready = Arc::clone(&preloaded);
         let path = token.clone();
         let stop = cancel.clone();
         let task = tokio::spawn(async move {
@@ -541,7 +567,30 @@ impl Session {
             let permits = Arc::new(Semaphore::new(6));
             let warm = Arc::clone(&state);
             jobs.spawn(async move {
-                let _ = warm.streams().await;
+                if !preload {
+                    let _ = warm.streams().await;
+                    return;
+                }
+                // One finite 1 MiB prefix per selected representation.
+                let result = tokio::time::timeout(Duration::from_secs(25), async {
+                    let (streams, _) = warm.streams().await?;
+                    warm.chunk(0, 0).await?;
+                    if streams.audio.is_some() {
+                        warm.chunk(1, 0).await?;
+                    }
+                    let cached = warm.cache.lock().unwrap();
+                    anyhow::ensure!(
+                        cached.iter().any(|(key, _)| *key == (0, 0))
+                            && (streams.audio.is_none()
+                                || cached.iter().any(|(key, _)| *key == (1, 0))),
+                        "Preload prefix evicted"
+                    );
+                    Ok::<(), anyhow::Error>(())
+                })
+                .await;
+                if matches!(result, Ok(Ok(()))) {
+                    ready.store(true, Ordering::Release);
+                }
             });
             loop {
                 tokio::select! {
@@ -558,6 +607,7 @@ impl Session {
             token,
             task,
             cancel,
+            preloaded,
         })
     }
     pub fn url(&self, role: u8) -> String {
@@ -812,6 +862,30 @@ mod tests {
             expiry,
         })
     }
+    #[tokio::test]
+    async fn warmed_prefix_is_reused_without_a_new_upstream_request() {
+        let upstream = origin().await;
+        let session = Session::start_warm(source(&upstream.url, false), true).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !session.is_preloaded() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let before = upstream.ranges.load(Ordering::SeqCst);
+        assert_eq!(before, 1);
+        let response = reqwest::Client::new()
+            .get(session.url(0))
+            .header("Range", "bytes=0-1023")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), &[b'v'; 1024]);
+        assert_eq!(upstream.ranges.load(Ordering::SeqCst), before);
+    }
+
     #[tokio::test]
     async fn finite_ranges_recover_synthetic_open_connection_stall_and_reject_unknown_paths() {
         let upstream = origin().await;

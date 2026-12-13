@@ -36,7 +36,7 @@ pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Preferred codec", "auto / AV1 / VP9 / H.264; compatible fallback remains available."),
     ("Preferred audio", "Original codec preference; applies next video."),
     ("Audio language", "Enter accepts any MPV language tag; applies next video."),
-    ("Subtitle language", "Enter accepts any MPV language tag; applies next video."),
+    ("Subtitle language", "Preferred supplied subtitle language; English (en) by default, including translated captions when available. C toggles during playback."),
     ("History sync", "Send progress only when enabled; cross-client synchronization needs live QA."),
     ("Playlist folders", "Use a per-playlist download directory."),
     ("Scroll context", "Vim-style scrolloff rows kept around selection when the viewport allows it; zz centers explicitly."),
@@ -59,6 +59,8 @@ pub const SETTINGS_ITEMS: &[(&str, &str)] = &[
     ("Enhanced bitrate", "Prefer highest exposed bitrate at the selected resolution and frame rate. Overrides video codec preference in direct MPV; applies next video."),
     ("Original audio", "Prefer original-language audio when identified by yt-dlp. Explicit language choices take precedence."),
     ("Channel speed", "Remember speed changes made in Yute for each identified channel, locally; applies next video."),
+    ("Shorts auto-advance", "Off repeats the current Short; on advances to the next Short at EOF. Independent of regular autoplay."),
+    ("Shorts preload", "Buffer the start of 0–3 upcoming Shorts; 0 disables. Default 2. Auto network engine only."),
 ];
 const RESOLUTIONS: &[&str] = &["480p", "720p", "1080p", "1440p", "2160p", "best"];
 const CACHE_SECONDS: &[u16] = &[10, 20, 30, 45, 60, 90, 120];
@@ -131,7 +133,13 @@ fn value(app: &App, index: usize) -> String {
         26 => app.config.playback.preferred_codec.clone(),
         27 => app.config.playback.preferred_audio_codec.clone(),
         28 => app.config.playback.audio_language.clone(),
-        29 => app.config.playback.subtitle_language.clone(),
+        29 => {
+            if app.config.playback.subtitle_language == "auto" {
+                "en (auto)".into()
+            } else {
+                app.config.playback.subtitle_language.clone()
+            }
+        }
         30 => toggle(app.config.playback.mark_watched),
         31 => toggle(app.config.downloads.playlist_subdirectories),
         32 => format!("‹ {} rows ›", app.config.ui.scrolloff),
@@ -164,6 +172,8 @@ fn value(app: &App, index: usize) -> String {
         49 => toggle(app.config.playback.enhanced_bitrate),
         50 => toggle(app.config.playback.prefer_original_audio),
         51 => toggle(app.config.playback.remember_channel_speed),
+        52 => toggle(app.config.playback.shorts_autoplay),
+        53 => format!("‹ {} ›", app.config.playback.shorts_preload.min(3)),
         _ => String::new(),
     }
 }
@@ -208,6 +218,12 @@ pub fn indices(app: &App) -> Vec<usize> {
         })
         .map(|(i, _)| i)
         .collect::<Vec<_>>();
+    if q.is_empty() && g == 0 {
+        indices.retain(|i| !matches!(i, 52 | 53));
+        if let Some(pos) = indices.iter().position(|i| *i == 6) {
+            indices.splice(pos + 1..pos + 1, [52, 53]);
+        }
+    }
     if q.is_empty() && g == 2 {
         // Put the settings people use to control layout together at the top.
         const APPEARANCE_ORDER: &[usize] =
@@ -645,6 +661,24 @@ pub fn cycle_setting(app: &mut App, forward: bool) {
         }
         51 => {
             app.config.playback.remember_channel_speed = !app.config.playback.remember_channel_speed
+        }
+        52 => {
+            app.config.playback.shorts_autoplay = !app.config.playback.shorts_autoplay;
+            if app.shorts.is_some() {
+                app.player
+                    .send_command(yute_core::player::ipc::IpcCommand::SetProperty(
+                        "loop-file",
+                        serde_json::json!(if app.config.playback.shorts_autoplay {
+                            "no"
+                        } else {
+                            "inf"
+                        }),
+                    ));
+            }
+        }
+        53 => {
+            let n = app.config.playback.shorts_preload.min(3);
+            app.config.playback.shorts_preload = if forward { (n + 1) % 4 } else { (n + 3) % 4 };
         }
 
         _ => return,

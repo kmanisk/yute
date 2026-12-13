@@ -92,7 +92,14 @@ fn shell_geometry_and_rendering_matrix() {
             assert_eq!(shell.sidebar.y, 1, "{screen:?} {w}x{h}");
             assert_eq!(shell.tabs.y, shell.header.y);
             assert_eq!(shell.pane.y, 1);
-            assert_eq!(shell.content.x, shell.pane.x + 2);
+            if matches!(screen, Screen::Settings | Screen::Help) {
+                assert_eq!(shell.content, shell.pane);
+            } else {
+                assert_eq!(shell.content.x, shell.pane.x + 2);
+            }
+            if screen == Screen::Help {
+                assert!(shell.sidebar.is_empty());
+            }
             assert_eq!(shell.title.x, shell.content.x);
             if !shell.tabs.is_empty() {
                 assert!(shell.tabs.x >= shell.header.right());

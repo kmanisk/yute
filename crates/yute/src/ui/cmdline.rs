@@ -43,7 +43,9 @@ pub fn render_input(f: &mut Frame, app: &App, area: Rect) {
         Rect::new(area.x, area.y, label_width, area.height),
     );
     let hint = match app.focus {
-        Focus::SearchInput => "Enter search · ↑↓ history · Esc cancel",
+        Focus::SearchInput => app
+            .search_notice
+            .unwrap_or("Enter search | Up/Down history | Esc cancel"),
         Focus::CommandLine => "Enter run · Esc cancel",
         _ => "",
     };
@@ -74,17 +76,48 @@ pub fn render_input(f: &mut Frame, app: &App, area: Rect) {
         .take_while(|offset| *offset <= requested)
         .last()
         .unwrap_or(0);
+    // Window starts on a grapheme boundary; wide characters cannot be split.
     let cursor_width = text[..boundary].width();
-    let scroll = cursor_width.saturating_sub(input.width.saturating_sub(1) as usize);
-    f.render_widget(
-        Paragraph::new(text)
-            .style(app.theme.style("text"))
-            .scroll((0, scroll.min(u16::MAX as usize) as u16)),
-        input,
-    );
+    let desired = cursor_width.saturating_sub(input.width.saturating_sub(1) as usize);
+    let mut start = 0;
+    let mut skipped = 0;
+    for (offset, g) in super::text::grapheme_indices(&text[..boundary]) {
+        if skipped >= desired {
+            break;
+        }
+        skipped += g.width();
+        start = offset + g.len();
+    }
+    let selection = if app.focus == Focus::SearchInput {
+        app.search_anchor.map(|a| a.min(boundary)..a.max(boundary))
+    } else {
+        None
+    };
+    let mut spans = Vec::new();
+    let mut width = 0;
+    for (offset, g) in super::text::grapheme_indices(&text[start..]) {
+        let w = g.width();
+        if width + w > input.width as usize {
+            break;
+        }
+        width += w;
+        let style = if selection
+            .as_ref()
+            .is_some_and(|r| r.contains(&(start + offset)))
+        {
+            app.theme.style("text").add_modifier(Modifier::REVERSED)
+        } else {
+            app.theme.style("text")
+        };
+        spans.push(Span::styled(g, style));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), input);
     if !input.is_empty() {
         f.set_cursor_position((
-            input.x + (cursor_width - scroll).min(input.width.saturating_sub(1) as usize) as u16,
+            input.x
+                + text[start..boundary]
+                    .width()
+                    .min(input.width.saturating_sub(1) as usize) as u16,
             input.y,
         ));
     }
@@ -186,7 +219,7 @@ pub fn render_cmdline(f: &mut Frame, app: &App) {
         };
         f.render_widget(Clear, rect);
         let block = Block::default()
-            .title(" Recent searches · Delete removes ")
+            .title(" Recent searches - Delete removes ")
             .borders(Borders::ALL)
             .border_style(app.theme.style("accent"))
             .style(Style::default().bg(app.theme.surface));
@@ -194,23 +227,17 @@ pub fn render_cmdline(f: &mut Frame, app: &App) {
         f.render_widget(block, rect);
         let len = app.search_history.len();
         let selected = app.search_history.selected_index();
-        // Keep the highlighted history entry on screen when moving past
-        // the first visible page.
+        // History is stored oldest-first. Anchor the newest page at the
+        // bottom, next to the prompt; scroll toward older entries on Up.
         let visible = inner.height as usize;
-        let selected_from_end = selected.map_or(0, |index| len.saturating_sub(index + 1));
-        let start = selected_from_end
-            .saturating_add(1)
-            .saturating_sub(visible)
-            .min(len.saturating_sub(visible));
+        let start = history_window_start(len, visible, selected);
         let lines = app
             .search_history
             .entries()
-            .rev()
             .enumerate()
             .skip(start)
             .take(visible)
-            .map(|(rev, entry)| {
-                let index = len.saturating_sub(1 + rev);
+            .map(|(index, entry)| {
                 let style = if selected == Some(index) {
                     app.theme.style("selection").add_modifier(Modifier::BOLD)
                 } else {
@@ -268,4 +295,48 @@ pub fn render_cmdline(f: &mut Frame, app: &App) {
         )));
     }
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+// Keep the latest page visible until the selection crosses its top edge.
+fn history_window_start(len: usize, visible: usize, selected: Option<usize>) -> usize {
+    let latest = len.saturating_sub(visible);
+    selected.map_or(latest, |index| latest.min(index))
+}
+
+#[cfg(test)]
+mod history_popup_tests {
+    use super::history_window_start;
+    use crate::commands::History;
+
+    #[test]
+    fn newest_selection_starts_at_bottom_and_up_moves_toward_top() {
+        let mut history = History::default();
+        for i in 0..12 {
+            history.record(&format!("query {i}"));
+        }
+        let row = |h: &History| {
+            let selected = h.selected_index().unwrap();
+            selected - history_window_start(h.len(), 7, Some(selected))
+        };
+        assert_eq!(history_window_start(12, 7, None), 5);
+        let mut input = history.previous("");
+        assert_eq!(input, "query 11");
+        assert_eq!(row(&history), 6);
+        for expected in (0..6).rev() {
+            input = history.previous(&input);
+            assert_eq!(row(&history), expected);
+        }
+        input = history.previous(&input);
+        assert_eq!(input, "query 4");
+        assert_eq!(row(&history), 0);
+        assert_eq!(history_window_start(12, 7, history.selected_index()), 4);
+        for _ in 0..7 {
+            input = history.next_entry();
+        }
+        assert_eq!(input, "query 11");
+        assert_eq!(row(&history), 6);
+        assert_eq!(history.next_entry(), "");
+        assert_eq!(history_window_start(3, 7, None), 0);
+        assert_eq!(history_window_start(0, 0, None), 0);
+    }
 }

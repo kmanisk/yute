@@ -2,8 +2,8 @@
 use crossterm::{
     cursor::{Hide, Show},
     event::{
-        DisableFocusChange, EnableFocusChange, KeyboardEnhancementFlags,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{
@@ -79,13 +79,16 @@ pub(crate) fn enter() -> io::Result<TerminalSession<impl Fn() -> io::Result<()>>
 
     // From here on, every failed startup operation is covered by the guard.
     let mut out = stdout();
-    execute!(out, EnterAlternateScreen, EnableFocusChange, Hide)?;
     execute!(
         out,
-        PushKeyboardEnhancementFlags(
-            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
-        )
+        EnterAlternateScreen,
+        EnableFocusChange,
+        EnableBracketedPaste,
+        Hide
+    )?;
+    execute!(
+        out,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     )?;
     keyboard_pushed.store(true, Ordering::Release);
     Ok(session)
@@ -95,7 +98,7 @@ fn restore_terminal(keyboard_pushed: bool) -> io::Result<()> {
     yute::terminal::stop_notifications();
     let mut out = stdout();
     // Attempt every step, even if output has failed. Return the first error.
-    let mut result = execute!(out, DisableFocusChange);
+    let mut result = execute!(out, DisableFocusChange, DisableBracketedPaste);
     result = result.and(execute!(out, EndSynchronizedUpdate));
     if keyboard_pushed {
         result = result.and(execute!(out, PopKeyboardEnhancementFlags));

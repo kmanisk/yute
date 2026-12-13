@@ -287,8 +287,7 @@ fn help_uses_theme_foreground_without_inverse_key_columns() {
         let mut app = app();
         app.screen = Screen::Help;
         app.theme = theme;
-        for tab in 0..4 {
-            app.help_tab = tab;
+        {
             let mut term = Terminal::new(TestBackend::new(135, 32)).unwrap();
             term.draw(|f| ui::draw(f, &mut app)).unwrap();
             let selection = app.theme.style("selection");

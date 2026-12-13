@@ -500,6 +500,17 @@ impl Backend for InnerTubeBackend {
         self.account_feed("VLWL").await
     }
 
+    async fn playlist_membership(&self, playlist: &str, video: &str) -> Result<bool> {
+        self.require_account()?;
+        let response = self
+            .post_endpoint(
+                "playlist/get_add_to_playlist",
+                self.make_body(json!({"videoIds":[video]})),
+            )
+            .await?;
+        crate::backend::parse::playlist_membership(&response, playlist)
+            .ok_or_else(|| anyhow::anyhow!("Could not confirm playlist membership"))
+    }
     async fn playlist_destinations(&self, video: &str) -> Result<FeedPage> {
         self.require_account()?;
         let response = self
@@ -783,14 +794,32 @@ impl Backend for InnerTubeBackend {
             }
         }
 
-        if let Some(cont) = val.pointer(
-            "/continuationContents/liveChatContinuation/continuations/0/timedContinuationData",
-        ) {
-            if let Some(tok) = cont.get("continuation").and_then(|s| s.as_str()) {
-                next_token = Some(tok.to_string());
-            }
-            if let Some(ms) = cont.get("timeoutMs").and_then(|t| t.as_u64()) {
-                poll_interval_ms = ms;
+        if let Some(items) = val
+            .pointer("/continuationContents/liveChatContinuation/continuations")
+            .and_then(Value::as_array)
+        {
+            for item in items {
+                for key in [
+                    "timedContinuationData",
+                    "invalidationContinuationData",
+                    "reloadContinuationData",
+                ] {
+                    let Some(cont) = item.get(key) else {
+                        continue;
+                    };
+                    let Some(token) = cont.get("continuation").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    next_token = Some(token.to_owned());
+                    poll_interval_ms = cont
+                        .get("timeoutMs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(3000);
+                    break;
+                }
+                if next_token.is_some() {
+                    break;
+                }
             }
         }
 

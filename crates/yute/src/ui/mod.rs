@@ -52,6 +52,7 @@ impl ShellLayout {
         // contextual action row can use that first row.
         let action_h = u16::from(
             area.height >= 30
+                && app.screen != Screen::Help
                 && app.config.ui.action_bar != "off"
                 && !(active && app.screen != Screen::Watch),
         );
@@ -81,7 +82,7 @@ impl ShellLayout {
         // Very narrow terminals force-hide the sidebar geometrically. Do not mutate
         // app.sidebar_expanded here: `remember` must retain the user's explicit
         // preference and restore it automatically when width becomes available.
-        let sb = if area.width < 72 {
+        let sb = if area.width < 72 || app.screen == Screen::Help {
             0
         } else {
             sidebar::width_for(app).min(area.width.saturating_sub(20))
@@ -111,10 +112,9 @@ impl ShellLayout {
         // Feed grids keep the frame border plus exactly one horizontal padding
         // cell, but no extra vertical padding. This leaves enough height for
         // three YouTube-density rows at common laptop terminal sizes.
-        let content = if matches!(
-            app.screen,
-            Screen::Watch | Screen::Settings | Screen::Accounts | Screen::Help
-        ) {
+        let content = if matches!(app.screen, Screen::Settings | Screen::Help) {
+            pane
+        } else if matches!(app.screen, Screen::Watch | Screen::Accounts) {
             pane::Pane::new("", false).inner(pane)
         } else {
             Rect::new(
@@ -215,15 +215,17 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     header::render_header(f, app, shell.header);
     sidebar::render_sidebar(f, app, shell.sidebar);
     let focused = app.focus == Focus::Content && app.action_menu.is_none();
-    pane::Pane::new(
-        if app.screen == Screen::Watch {
-            "Watch"
-        } else {
-            ""
-        },
-        focused,
-    )
-    .render(f, shell.pane, &app.theme);
+    if !matches!(app.screen, Screen::Settings | Screen::Help) {
+        pane::Pane::new(
+            if app.screen == Screen::Watch {
+                "Watch"
+            } else {
+                ""
+            },
+            focused,
+        )
+        .render(f, shell.pane, &app.theme);
+    }
     if !shell.tabs.is_empty() {
         chips::render_chips(f, app, shell.tabs);
     }
@@ -296,13 +298,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             watch::render_watch(f, app, inner_content);
         }
         Screen::Help => {
-            let body = Rect::new(
-                size.x,
-                size.y.saturating_add(1),
-                size.width,
-                size.height.saturating_sub(2),
-            );
-            help::render_help(f, app, body);
+            help::render_help(f, app, shell.pane);
         }
     }
 

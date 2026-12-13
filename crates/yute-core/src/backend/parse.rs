@@ -1575,11 +1575,30 @@ pub fn parse_watch_data(val: &Value) -> anyhow::Result<WatchData> {
         }
     }
 
-    // Look for chat token
-    if let Some(tok) = val.pointer("/contents/twoColumnWatchNextResults/conversationBar/liveChatRenderer/continuations/0/reloadContinuationData/continuation")
-        .and_then(|s| s.as_str())
-    {
-        chat_token = Some(tok.to_string());
+    // Read the advertised live-chat continuation, never synthesize one.
+    for path in [
+        "/contents/twoColumnWatchNextResults/conversationBar/liveChatRenderer/continuations",
+        "/contents/singleColumnWatchNextResults/conversationBar/liveChatRenderer/continuations",
+    ] {
+        if let Some(items) = val.pointer(path).and_then(Value::as_array) {
+            chat_token = items.iter().find_map(|item| {
+                [
+                    "reloadContinuationData",
+                    "timedContinuationData",
+                    "invalidationContinuationData",
+                ]
+                .iter()
+                .find_map(|key| {
+                    item.get(*key)?
+                        .get("continuation")?
+                        .as_str()
+                        .map(str::to_owned)
+                })
+            });
+            if chat_token.is_some() {
+                break;
+            }
+        }
     }
 
     // Look for comments continuation token
@@ -2366,6 +2385,37 @@ fn typed_live_state(value: &Value) -> LiveState {
 }
 
 /// The add-to-playlist endpoint returns actual destinations for this account/video.
+/// Membership is known only from an explicit option for this playlist.
+pub fn playlist_membership(value: &Value, playlist_id: &str) -> Option<bool> {
+    fn walk(value: &Value, id: &str, found: &mut Vec<Option<bool>>) {
+        if let Some(p) = value.get("playlistAddToOptionRenderer") {
+            if p.get("playlistId")
+                .and_then(Value::as_str)
+                .map(|v| v.trim_start_matches("VL"))
+                == Some(id)
+            {
+                found.push(
+                    match p.get("containsSelectedVideos").and_then(Value::as_str) {
+                        Some("ALL") => Some(true),
+                        Some("NONE") => Some(false),
+                        _ => None,
+                    },
+                );
+            }
+            return;
+        }
+        match value {
+            Value::Object(map) => map.values().for_each(|v| walk(v, id, found)),
+            Value::Array(items) => items.iter().for_each(|v| walk(v, id, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(value, playlist_id.trim_start_matches("VL"), &mut found);
+    let first = found.first().copied().flatten()?;
+    found.iter().all(|v| *v == Some(first)).then_some(first)
+}
+
 pub fn parse_playlist_destinations(value: &Value) -> FeedPage {
     fn walk(value: &Value, out: &mut Vec<Card>) {
         if let Some(p) = value.get("playlistAddToOptionRenderer") {

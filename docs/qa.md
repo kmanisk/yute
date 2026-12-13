@@ -133,7 +133,7 @@ human QA; environment hints are not graphics-negotiation proof.
 - [ ] Like/dislike on a focused comment resolves the detail continuation first and toggles the correct server action.
 - [ ] Image attachments render through the selected graphics protocol; GIFs/WebP animate only while visible and stop driving redraws after leaving Comments.
 - [ ] With a freshly authorized TV OAuth account, `n` posts a top-level comment and `r` posts a thread reply; local state changes only after YouTube acknowledges the write. Older tokens should show the one-time `:account add` write-scope re-login message instead of fake success.
-- [ ] On Home, plain `q` opens the quit modal with Yes selected; on other routes it stays unbound unless configured. Esc/Shift-H navigate back; `:q` and Ctrl+C quit immediately when idle but confirm while playback/download is active; `yy`, `zz`, `v`, `Space e`, and Alt-e work.
+- [ ] On every normal route, plain `q` opens the quit modal; Yes is selected when idle and No during active work. Escape navigates back or closes a modal and never initiates quit; `:q` and Ctrl+C quit immediately when idle but confirm while playback/download is active; `yy`, `zz`, `v`, `Space e`, and Alt-e work.
 - [ ] Local works with networking disabled and recursively discovers media under `[downloads].directory`.
 - [ ] With `MPV seekbar` off, MPV keeps slim OSC transport controls without the draggable seekbar; repeated large seeks must not produce a seek storm. Run `yute doctor --seek-test <id>` with `--seek-engine mpv|proxy|auto --seek-cache 20` on AV1/VP9/H.264 samples. Direct failures must remain bounded, proxy must serve only loopback finite ranges, and Auto may switch at most once per persistent stall while preserving the requested target. Inspect sanitized diagnostics and `~/.cache/yute/mpv.log` on failure.
 
@@ -246,3 +246,31 @@ Version correction of the tested 0.2.0-rc.4 code, with no functional changes. Ad
 ## 0.1.3
 
 Promotes the qualified RC3 playback and configuration fixes. No functional changes from RC3. Remote chat availability, genuine expired signed-CDN injection and Hybrid-mode battery comparison remain unqualified. Adaptive buffering remains opt-in.
+
+## 0.1.3 local search editor patch
+
+333 workspace tests passed, strict Clippy and optimized build passed. Foot-compatible isolated PTY input tests verify legacy/CSI-u keys, word movement, Unicode, selection, simulated clipboard helpers, history restoration, fragmented and oversized bracketed paste, and exact terminal cleanup. Explicit font diagnostics remain available; interactive startup does not paint uncached diagnostic samples. Real physical keyboard and compositor clipboard remain user verification items.
+
+## 0.1.3 navigation polish
+
+337 tests passed. All 16 routes handle explicit quit, root Escape is safe, gs/gq preserved, Settings titles share a row, and Help has at most 15 rows with no sidebar rendering. Isolated optimized terminal navigation/search and cleanup passed. Authenticated playlist writes were not exercised.
+
+## 0.1.3 Watch Later action polish
+
+341 tests passed. Explicit add/remove intent checks server membership before mutation, rejects unknown membership, deduplicates pending requests and ignores old-account results. Picker title rendering tested. No live authenticated writes exercised.
+
+## Local 0.1.3 Shorts baseline
+
+345 workspace tests passed, zero failures, eight opt-in ignored; workspace check, strict Clippy and locked optimized build passed. Debug and optimized isolated real MPV playback tests exercised portrait-format local fixtures, tagged Shorts selection, regular-video exclusion, TUI next, MPV keypress previous/next, pause/resume, current-file loop, automatic EOF advancement, exhaustion without queue consumption, and MPV Escape. The MPV IPC socket remained the same during transitions. Normal queue failure/retry and terminal restoration regressions passed. Actual remote Shorts CDN startup/latency and compositor portrait geometry remain unqualified; speculative media prefetch and unbounded feed continuation are not implemented.
+
+## Local 0.1.3 Shorts options and captions
+
+347 tests passed, zero failures, eight opt-in ignored. Workspace check, formatting, strict Clippy and optimized build passed. Actual optimized MPV PTY fixtures verified default repeat, separately enabled auto-advance while normal autoplay is false, English sidecar selection with C/c, default-off captions, switching without restarting MPV, queue isolation, and terminal restoration. Controlled loopback HTTP range-server plus fixture yt-dlp metadata tested all 0–3 preload counts; exact requested upcoming window, ready cache reuse with no second upstream range for the warmed media, and on-demand VTT selection in MPV passed. Warm transitions measured 161–244 ms on loopback in three single-run scenarios (not a public CDN latency benchmark). Actual Settings persisted auto-advance and all preload counts. Live YouTube CDN preloading and translated-caption availability are unqualified.
+
+## Local 0.1.3 MPV controls
+
+351 tests passed, zero failures, eight ignored. Strict Clippy, optimized build, mock account transactions and real MPV isolated control/queue/bookmark/speed/subtitle/default-preload tests passed. Native chat overlay add/remove IPC accepted; screenshot PNG captured and copied to fixture clipboard. Real authenticated writes and live network chat delivery remain unqualified.
+
+## 0.1.4
+
+Locked optimized TUI build and 351 workspace tests passed (eight opt-in ignored). The repaint test passed with actual PTY geometry; the prior headless invocation returned WouldBlock. Strict Clippy passed for yute and yute-core, including all targets; the unchanged GTK GUI retains 12 lint errors under workspace-wide strict Clippy. Live authenticated account actions, live remote chat delivery and physical clipboard integration remain unqualified.

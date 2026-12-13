@@ -34,6 +34,7 @@ Yute keeps discovery, navigation, account views and queue management inside the 
 - **Entity-aware routing** — videos, Shorts and playable live streams go to MPV; channels and playlists open inside Yute.
 - **Terminal graphics** — confirmed-protocol Kitty, iTerm2 and Sixel thumbnails with Unicode halfblock fallback.
 - **Terminal-native themes** — semantic styles, a palette-following `terminal` default, light/dark auto selection, and live config/theme reload.
+- **Continuous Shorts** — next/previous navigation, default looping, configurable auto-advance and bounded preloading (two upcoming Shorts by default) in one MPV process, separate from the playback queue.
 - **External MPV** — playback stays in a real media player while Yute remains responsive and browsable.
 - **Account-aware feeds** — Anonymous, saved TV OAuth identities and explicit re-login states are isolated cleanly.
 - **Command mode** — completion plus 200-entry per-account persistent command/search history expose power-user actions without permanent chrome.
@@ -164,14 +165,16 @@ Normal mode is the default.
 | `Shift-J/K` | Next / previous content filter |
 | `Shift-H/L` | Back / forward through route history |
 | `a` | Add selected video to queue |
+| `w` / `W` | Add to / remove from Watch Later |
+| `s` | Save to playlist |
 | `S` | Subscribe / unsubscribe when the selected entity has a channel |
 | `d` | Download the selected video or playlist |
 | `yy` | Copy selected/current video URL |
 | `o` | Open selected entity in the browser |
 | `v` | Toggle grid/list view live |
 | `zz` | Center the selected row |
-| `?` | Contextual Help: Context / All keys / Commands / Search |
-| `q` on Home | Quit confirmation, with **Yes** selected by default |
+| `?` | Daily shortcuts (full reference in docs/keys.md) |
+| `q` | Quit confirmation from any normal route |
 | `Esc` / `Shift-H` | Previous route / route history back |
 | `:q` / `:quit` / `Ctrl-c` | Quit; asks for confirmation while playback or a download is active |
 
@@ -364,7 +367,7 @@ sidebar = "space e"
 sidebar_alt = "alt-e"
 copy_url = "yy"
 center = "zz"
-quit = ""                # optional explicit quit key outside Home; Home q uses confirm_quit
+quit = ""                # optional alternate quit key; q uses confirm_quit
 
 [text]
 emoji = "auto"           # auto | keep | strip
@@ -503,3 +506,5 @@ Mix playback currently uses the returned batch. If YouTube does not expose a wor
 
 MIT — see [LICENSE](LICENSE).
 
+
+MPV account actions and live chat: press `?` in a Yute-owned player window. Press `C` in the TUI to toggle captions while browsing. See [configuration](docs/configuration.md#mpv-session-controls) for the full scoped player controls.

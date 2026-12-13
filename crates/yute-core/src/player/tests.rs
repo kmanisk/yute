@@ -226,6 +226,9 @@ impl NativePlayer {
             prefer_proxy_initial: false,
             enhanced_sort: None,
             audio_only: false,
+            shorts_mode: false,
+            caption_file: None,
+            helper_dir: None,
         };
         // Use exactly the production child-to-IPC handoff, with null outputs
         // and a generated local WAV rather than user config or credentials.

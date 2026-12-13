@@ -50,7 +50,20 @@ Generated from the key registries in `crates/yute/src/keymap.rs`. Contextual Hel
 | `K` | Normal | Previous content tab |
 | `r` | Normal | Refresh/retry |
 | `a` | Normal | Add to queue |
-| `w` | Normal | Toggle Watch Later |
+| `w` | Normal | Add to Watch Later |
+| `W` | Normal | Remove from Watch Later |
+| `s` | Normal | Save to playlist |
+| `q` | Normal | Quit confirmation |
+| `C` | Normal | Toggle playing video subtitles |
+| `A` | Normal | Account (legacy alias) |
+| `Y` | Normal | History (legacy alias) |
+| `P` | Normal | Playlists (legacy alias) |
+| `V` | Normal | Local (legacy alias) |
+| `Q` | Normal | Queue (legacy alias) |
+| `O` | Normal | Settings (legacy alias) |
+| `x` | Normal | Toggle selection |
+| `i` | Normal | Toggle item information |
+| `m` | Normal | Mark watched |
 | `+` | Normal | Like / remove rating |
 | `-` | Normal | Dislike / remove rating |
 | `S` | Normal | Subscribe / unsubscribe |
@@ -73,6 +86,7 @@ Generated from the key registries in `crates/yute/src/keymap.rs`. Contextual Hel
 | `ga` | Normal | Account |
 | `g,` | Normal | Settings |
 | `gn` | Normal | Now Playing |
+| `gW` | Normal | Video suggestions |
 | `gc` | Normal | Channel |
 | `j` | Watch | Move/scroll down |
 | `k` | Watch | Move/scroll up |
@@ -80,7 +94,6 @@ Generated from the key registries in `crates/yute/src/keymap.rs`. Contextual Hel
 | `l` | Watch | Next Watch section |
 | `d` | Watch | Description |
 | `c` | Watch | Comments |
-| `w` | Watch | Video suggestions |
 | `+` | Watch | Like video / focused comment |
 | `=` | Watch | Like video / focused comment |
 | `-` | Watch | Dislike video / focused comment |
@@ -92,4 +105,4 @@ Generated from the key registries in `crates/yute/src/keymap.rs`. Contextual Hel
 | `[` | Watch | Previous description link |
 | `]` | Watch | Next description link |
 
-Home adds one route-specific safety rule: plain `q` opens the quit confirmation when `[ui].confirm_quit = true`; text-entry modes still receive the literal character.
+On every normal route, plain `q` opens the quit confirmation when `[ui].confirm_quit = true`; text-entry modes still receive the literal character.

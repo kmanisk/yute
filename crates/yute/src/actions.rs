@@ -73,10 +73,6 @@ pub enum AccountMutation {
     ClearDislike {
         video_id: String,
     },
-    WatchLater {
-        video_id: String,
-        remove: bool,
-    },
     RemoveHistory {
         video_id: String,
     },
@@ -100,6 +96,7 @@ pub enum ItemAction {
     Dislike,
     Subscribe,
     WatchLater,
+    RemoveWatchLater,
     RemoveHistory,
     QueuePlaylist,
     PlayAll,
@@ -420,7 +417,8 @@ pub fn menu_entries(card: &Card, authenticated: bool, downloading: bool) -> Vec<
     if authenticated && !local {
         if matches!(card, Card::Video(_)) {
             for (label, key, action) in [
-                ("Add/remove Watch Later", 'w', WatchLater),
+                ("Add to Watch Later", 'w', WatchLater),
+                ("Remove from Watch Later", 'W', RemoveWatchLater),
                 ("Like / Unlike", '+', Like),
                 ("Dislike / Remove dislike", '-', Dislike),
                 ("Remove from history", 'R', RemoveHistory),
@@ -454,7 +452,7 @@ pub fn menu_entries(card: &Card, authenticated: bool, downloading: bool) -> Vec<
     }
     entries.sort_by_key(|e| match e.action {
         Play | PlaySelect | Audio | Browse => 0,
-        Queue | QueuePlaylist | Save | WatchLater | Like | Dislike => 1,
+        Queue | QueuePlaylist | Save | WatchLater | RemoveWatchLater | Like | Dislike => 1,
         Download | CancelDownload | Browser | CopyUrl | CopyTitle => 2,
         _ => 3,
     });
@@ -503,15 +501,6 @@ pub fn visible_entries(app: &crate::app::App, card: &Card) -> Vec<MenuEntry> {
                         "Remove dislike"
                     } else {
                         "Dislike"
-                    }
-                }
-                ItemAction::WatchLater => {
-                    e.label = if app.watch_later.contains(card.id())
-                        || app.screen == crate::app::Screen::WatchLater
-                    {
-                        "Remove Watch Later"
-                    } else {
-                        "Add Watch Later"
                     }
                 }
                 _ => (),
@@ -605,11 +594,18 @@ pub fn render_menu(f: &mut ratatui::Frame, app: &crate::app::App) {
     f.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(if menu.download {
-            " Download "
-        } else {
-            " Actions "
-        })
+        .title(
+            if matches!(
+                menu.stage,
+                MenuStage::LoadingPlaylists | MenuStage::Playlists
+            ) {
+                " Add to playlist "
+            } else if menu.download {
+                " Download "
+            } else {
+                " Actions "
+            },
+        )
         .style(app.theme.style("popup"))
         .border_style(app.theme.style("border_focused"));
     let inner = block.inner(rect);
@@ -668,7 +664,9 @@ pub fn render_menu(f: &mut ratatui::Frame, app: &crate::app::App) {
                 ItemAction::Browser => crate::ui::icons::Icon::Browser,
                 ItemAction::Like => crate::ui::icons::Icon::Like,
                 ItemAction::Dislike => crate::ui::icons::Icon::Dislike,
-                ItemAction::WatchLater => crate::ui::icons::Icon::WatchLater,
+                ItemAction::WatchLater | ItemAction::RemoveWatchLater => {
+                    crate::ui::icons::Icon::WatchLater
+                }
                 ItemAction::Queue | ItemAction::QueuePlaylist => crate::ui::icons::Icon::Queue,
                 ItemAction::Save => crate::ui::icons::Icon::Save,
                 _ => crate::ui::icons::Icon::Channel,
@@ -684,6 +682,7 @@ pub fn render_menu(f: &mut ratatui::Frame, app: &crate::app::App) {
                 | ItemAction::QueuePlaylist
                 | ItemAction::Save
                 | ItemAction::WatchLater
+                | ItemAction::RemoveWatchLater
                 | ItemAction::Like
                 | ItemAction::Dislike => 1,
                 ItemAction::Download

@@ -330,7 +330,15 @@ fn render_heading(f: &mut Frame, app: &mut App, area: Rect) {
     if area.is_empty() {
         return;
     }
-    let inner = section(f, app, area, "Video", app.watch_pane == WatchPane::Video);
+    let title = app
+        .shorts
+        .as_ref()
+        .map(|session| {
+            let (index, total) = session.position();
+            format!("Shorts {index}/{total} · j/k · Esc")
+        })
+        .unwrap_or_else(|| "Video".into());
+    let inner = section(f, app, area, &title, app.watch_pane == WatchPane::Video);
     let video = app
         .player
         .current_video
@@ -500,11 +508,23 @@ fn render_playback(f: &mut Frame, app: &App, area: Rect) {
     );
     if inner.height > 1 {
         let status = format!(
-            "{} / {} · {:.1}× · volume {:.0}%",
+            "{} / {} · {:.1}× · volume {:.0}% · C CC {}{}",
             format_time(s.time_pos),
             format_time(s.duration),
             if s.speed > 0. { s.speed } else { 1. },
-            s.volume
+            s.volume,
+            if app.caption_task.is_some() {
+                "loading"
+            } else if s.subtitle_tracks.iter().any(|t| t.selected) {
+                "on"
+            } else {
+                "off"
+            },
+            if s.shorts_preloaded {
+                " · Preloaded"
+            } else {
+                ""
+            }
         );
         f.render_widget(
             Paragraph::new(super::text::truncate_str(&status, width))

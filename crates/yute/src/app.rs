@@ -198,6 +198,7 @@ pub struct App {
     pub ratings: std::collections::HashMap<String, i8>,
     pub subscriptions: std::collections::HashMap<String, bool>,
     pub watch_later: HashSet<String>,
+    pub watch_later_pending: HashSet<String>,
     pub ffmpeg: bool,
     pub download_active: bool,
     pub download_request: u64,
@@ -254,6 +255,8 @@ pub struct App {
     pub search_modal: Option<crate::ui::search_filters::Modal>,
     pub music_bias_disabled: bool,
     pub search_input: String,
+    pub search_anchor: Option<usize>,
+    pub search_notice: Option<&'static str>,
     /// Focus that opened the current search prompt; sidebar search is global.
     pub search_origin: Focus,
     pub search_suggestions: Vec<String>,
@@ -285,7 +288,6 @@ pub struct App {
     pub metadata_slots: Arc<tokio::sync::Semaphore>,
     pub metadata_attempted: HashSet<String>,
     pub help_scroll: u16,
-    pub help_tab: usize,
     pub help_filter: String,
     pub help_filtering: bool,
     pub is_loading_more: bool,
@@ -345,8 +347,13 @@ pub struct App {
     pub radio_recent: std::collections::VecDeque<String>,
     /// Queue head reserved until matching MPV file-loaded confirmation.
     pub pending_queue_launch: Option<(String, u64)>,
+    pub shorts: Option<crate::shorts::Session>,
     /// Pending subtitle request tied to the current media, bounded by a deadline.
     pub pending_subtitle: Option<(String, String, std::time::Instant)>,
+    pub caption_generation: u64,
+    pub caption_task: Option<tokio::task::AbortHandle>,
+    pub last_subtitle_control: u64,
+    pub player_controls: crate::player_controls::State,
     pub adaptive_buffer: yute_core::player::adaptive::AdaptiveBuffer,
     pub transcript_request: u64,
     pub transcript_task: Option<tokio::task::AbortHandle>,
@@ -440,6 +447,7 @@ impl App {
             ratings: Default::default(),
             subscriptions: Default::default(),
             watch_later: Default::default(),
+            watch_later_pending: Default::default(),
             ffmpeg: false,
             download_active: false,
             download_request: 0,
@@ -487,7 +495,12 @@ impl App {
             radio_enabled: false,
             radio_recent: Default::default(),
             pending_queue_launch: None,
+            shorts: None,
             pending_subtitle: None,
+            caption_generation: 0,
+            caption_task: None,
+            last_subtitle_control: 0,
+            player_controls: Default::default(),
             adaptive_buffer: Default::default(),
             transcript_request: 0,
             transcript_task: None,
@@ -521,6 +534,8 @@ impl App {
             search_modal: None,
             music_bias_disabled: false,
             search_input: String::new(),
+            search_anchor: None,
+            search_notice: None,
             search_origin: Focus::Content,
             search_suggestions: Vec::new(),
             suggestion_index: None,
@@ -551,7 +566,6 @@ impl App {
             metadata_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             metadata_attempted: HashSet::new(),
             help_scroll: 0,
-            help_tab: 0,
             help_filter: String::new(),
             help_filtering: false,
             is_loading_more: false,
@@ -760,6 +774,7 @@ r retry · :account",
         self.ratings.clear();
         self.subscriptions.clear();
         self.watch_later.clear();
+        self.watch_later_pending.clear();
         self.home_source = FilterKind::All;
         self.channel_items.clear();
         self.channels_revision = (u64::MAX, 0);
@@ -829,7 +844,18 @@ r retry · :account",
         }
     }
 
+    pub fn cancel_caption_request(&mut self) {
+        self.caption_generation = self.caption_generation.wrapping_add(1);
+        if let Some(task) = self.caption_task.take() {
+            task.abort();
+        }
+    }
+
     pub fn reset_playback_scope(&mut self) {
+        self.player_controls.stop_chat();
+        self.player_controls.pending.clear();
+        self.player_controls.last_seq = 0;
+        self.shorts = None;
         self.checkpoint_playback(true);
         self.player.stop();
         self.player.current_video = None;
@@ -846,6 +872,7 @@ r retry · :account",
         self.download_auto = None;
         self.pending_queue_launch = None;
         self.pending_subtitle = None;
+        self.cancel_caption_request();
         self.show_playback_stats = false;
     }
 
@@ -1255,8 +1282,6 @@ r retry · :account",
         } else if self.screen != Screen::Home {
             self.set_screen(Screen::Home);
             self.sidebar_index = 0;
-        } else {
-            self.confirming_quit = true;
         }
     }
 
@@ -1325,8 +1350,13 @@ r retry · :account",
             return false;
         }
         self.sleep_deadline = None;
+        self.player_controls.stop_chat();
+        self.player
+            .send_command(yute_core::player::ipc::IpcCommand::LiveChatOverlay(None));
+        self.shorts = None;
         self.pending_queue_launch = None;
         self.pending_subtitle = None;
+        self.cancel_caption_request();
         self.checkpoint_playback(true);
         self.player.stop_playback();
         self.watch_tracker = None;

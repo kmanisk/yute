@@ -1,3 +1,4 @@
+pub mod account_actions;
 pub mod adaptive;
 pub mod diagnostics;
 mod intel;
@@ -48,6 +49,9 @@ pub struct Player {
     prefer_proxy_initial: bool,
     enhanced_sort: Option<&'static str>,
     audio_only: bool,
+    shorts_mode: bool,
+    caption_file: Option<tempfile::NamedTempFile>,
+    helper_dir: Option<tempfile::TempDir>,
 }
 
 impl Player {
@@ -71,6 +75,9 @@ impl Player {
             prefer_proxy_initial: false,
             enhanced_sort: None,
             audio_only: false,
+            shorts_mode: false,
+            caption_file: None,
+            helper_dir: None,
         }
     }
 
@@ -111,6 +118,15 @@ impl Player {
     }
 
     pub fn play_video(&mut self, video: VideoCard, cfg: &Config) -> Result<()> {
+        self.play_video_in_mode(video, cfg, false)
+    }
+
+    pub fn play_video_in_mode(
+        &mut self,
+        video: VideoCard,
+        cfg: &Config,
+        shorts: bool,
+    ) -> Result<()> {
         let engine = network::Engine::parse(&cfg.playback.network_engine)?;
         let local = video.id.starts_with('/') || video.id.starts_with('.');
         let prefer_proxy_initial = false;
@@ -123,12 +139,14 @@ impl Player {
             || self.prefer_proxy_initial != prefer_proxy_initial
             || self.enhanced_sort != enhanced_sort
             || self.audio_only != audio_only
+            || self.shorts_mode != shorts
         {
             self.stop();
             self.network_engine = engine;
             self.prefer_proxy_initial = prefer_proxy_initial;
             self.enhanced_sort = enhanced_sort;
             self.audio_only = audio_only;
+            self.shorts_mode = shorts;
         }
         self.poll_updates();
         let target_url = if local {
@@ -137,6 +155,7 @@ impl Player {
             format!("https://www.youtube.com/watch?v={}", video.id)
         };
 
+        self.caption_file = None;
         self.current_video = Some(video);
 
         let resume_sec = self
@@ -148,9 +167,18 @@ impl Player {
         if self.is_alive() {
             if let Some(ref ipc) = self.ipc {
                 // Per-video loops never leak into the next selection.
-                for name in ["loop-file", "ab-loop-a", "ab-loop-b"] {
+                for name in ["ab-loop-a", "ab-loop-b", "sid"] {
                     let _ = ipc.send(IpcCommand::SetProperty(name, serde_json::json!("no")));
                 }
+                let _ = ipc.send(IpcCommand::SetProperty(
+                    "loop-file",
+                    serde_json::json!(if shorts && !cfg.playback.shorts_autoplay {
+                        "inf"
+                    } else {
+                        "no"
+                    }),
+                ));
+
                 // Reset on every play: one explicit audio/format choice is not a mode.
                 let _ = ipc.send(IpcCommand::SetProperty(
                     "ytdl-format",
@@ -229,7 +257,13 @@ impl Player {
             } else {
                 "--vid=auto"
             })
-            .arg("--loop-file=no")
+            .arg(if self.shorts_mode && !cfg.playback.shorts_autoplay {
+                "--loop-file=inf"
+            } else {
+                "--loop-file=no"
+            })
+            .arg("--sid=no")
+            .arg("--sub-visibility=yes")
             .arg("--ab-loop-a=no")
             .arg("--ab-loop-b=no")
             .arg("--idle=yes")
@@ -257,9 +291,14 @@ impl Player {
         if cfg.playback.audio_language != "auto" {
             cmd.arg(format!("--alang={}", cfg.playback.audio_language));
         }
-        if cfg.playback.subtitle_language != "auto" {
-            cmd.arg(format!("--slang={}", cfg.playback.subtitle_language));
-        }
+        cmd.arg(format!(
+            "--slang={}",
+            if cfg.playback.subtitle_language == "auto" {
+                "en,eng,en-US,en-GB"
+            } else {
+                &cfg.playback.subtitle_language
+            }
+        ));
         if cfg.playback.use_user_mpv_config {
             // User MPV mode: Let user's ~/.config/mpv/mpv.conf and input.conf control vo, hwdec, shaders, scripts
         } else {
@@ -279,7 +318,7 @@ impl Player {
                         "--load-stats-overlay=no",
                     ]);
                 if cfg.playback.subtitle_language == "auto" {
-                    cmd.arg("--slang=en,eng,en-US,en-GB,hi,hin");
+                    cmd.arg("--slang=en,eng,en-US,en-GB");
                 }
                 if !cfg.playback.osd_bar {
                     cmd.arg("--osc=no");
@@ -360,6 +399,11 @@ impl Player {
         {
             cmd.arg("--ytdl-raw-options-append=js-runtimes=node");
         }
+        if self.shorts_mode && !self.audio_only && !cfg.playback.use_user_mpv_config {
+            // Bound the natural video aspect to a portrait-friendly window.
+            // The compositor may override geometry when tiling/fullscreen.
+            cmd.arg("--autofit=50%x90%");
+        }
         if self.diagnostic {
             cmd.args([
                 "--force-window=no",
@@ -384,7 +428,12 @@ impl Player {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
+        let helper_dir = tempfile::Builder::new().prefix("yute-mpv-").tempdir()?;
+        let helper = helper_dir.path().join("helpers.lua");
+        std::fs::write(&helper, include_str!("helpers.lua"))?;
+        cmd.arg(format!("--script={}", helper.display()));
         let child = cmd.spawn().context("Failed to spawn mpv window")?;
+        self.helper_dir = Some(helper_dir);
         self.attach_window_process(child, sock_path, url, &cfg.playback.resolved_ytdl_format())
     }
 
@@ -412,7 +461,11 @@ impl Player {
             sock_path,
             self.tx_status.clone(),
             Arc::clone(&self.is_playing),
-            effective_engine(self.network_engine),
+            if self.shorts_mode && !self.audio_only {
+                self.network_engine
+            } else {
+                effective_engine(self.network_engine)
+            },
             self.prefer_proxy_initial,
         )?;
         ipc.send(IpcCommand::SetProperty(
@@ -427,6 +480,14 @@ impl Player {
         if let Err(error) = ipc.send(IpcCommand::LoadFileWithStart(url.to_string(), start as f64)) {
             self.stop();
             return Err(error);
+        }
+        ipc.send(IpcCommand::DefineSubtitleBindings)?;
+        ipc.send(IpcCommand::EnableSubtitleBindings)?;
+        ipc.send(IpcCommand::DefinePlayerBindings)?;
+        ipc.send(IpcCommand::EnablePlayerBindings)?;
+        if self.shorts_mode {
+            ipc.send(IpcCommand::DefineShortsBindings)?;
+            ipc.send(IpcCommand::EnableShortsBindings)?;
         }
         self.ipc = Some(ipc);
 
@@ -465,11 +526,37 @@ impl Player {
         }
     }
 
+    pub fn attach_english_caption(&mut self, text: &str) -> Result<()> {
+        use std::io::Write;
+        anyhow::ensure!(text.len() <= 512 * 1024, "Caption too large");
+        let mut file = tempfile::Builder::new()
+            .prefix("yute-caption-")
+            .suffix(".vtt")
+            .tempfile()?;
+        file.write_all(text.as_bytes())?;
+        let path = file
+            .path()
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Invalid caption path"))?
+            .to_owned();
+        self.ipc
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Player closed"))?
+            .send(IpcCommand::AddSubtitle(path))?;
+        self.send_command(IpcCommand::SetProperty(
+            "sub-visibility",
+            serde_json::json!(true),
+        ));
+        self.caption_file = Some(file);
+        Ok(())
+    }
+
     pub fn toggle_stats(&self) {
         self.send_command(IpcCommand::ToggleStats);
     }
 
     pub fn stop_playback(&mut self) {
+        self.caption_file = None;
         if let Some(ref ipc) = self.ipc {
             let _ = ipc.send(IpcCommand::Stop);
         }
@@ -483,6 +570,7 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
+        self.caption_file = None;
         self.ipc = None;
         if let Some(ref mut child) = self.child_process {
             #[cfg(unix)]
@@ -509,6 +597,7 @@ impl Player {
         if let Some(sock) = self.current_sock_path.take() {
             let _ = std::fs::remove_file(sock);
         }
+        self.helper_dir = None;
     }
 }
 

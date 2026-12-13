@@ -302,14 +302,16 @@ fn ab_loop(args: &str) -> Result<Command, String> {
 }
 
 fn subtitles(args: &str) -> Result<Command, String> {
-    if matches!(args, "" | "list" | "off" | "next") || args.parse::<u64>().is_ok_and(|id| id > 0) {
+    if matches!(args, "" | "list" | "off" | "next" | "toggle")
+        || args.parse::<u64>().is_ok_and(|id| id > 0)
+    {
         Ok(Command::Subtitles(if args.is_empty() {
             "list".into()
         } else {
             args.into()
         }))
     } else {
-        Err("Usage: :subtitles [list|off|next|track-id]".into())
+        Err("Usage: :subtitles [list|off|next|toggle|track-id]".into())
     }
 }
 
@@ -324,8 +326,8 @@ fn sleep_timer(args: &str) -> Result<Command, String> {
 }
 
 pub static REGISTRY: &[Spec] = &[
-    Spec { name:"subtitles", aliases:&["subs-track"], usage:"subtitles [list|off|next|track-id]", description:"List or select available MPV subtitle tracks.", parse:subtitles },
-    Spec { name:"chat", aliases:&[], usage:"chat load|hide|unload", description:"Control optional MPV chat replay.", parse:|a| if matches!(a,"load"|"hide"|"unload") { Ok(Command::Chat(a.into())) } else { Err("Usage: :chat load|hide|unload".into()) } },
+    Spec { name:"subtitles", aliases:&["subs-track"], usage:"subtitles [list|off|next|toggle|track-id]", description:"List or select available MPV subtitle tracks.", parse:subtitles },
+    Spec { name:"chat", aliases:&[], usage:"chat live|off|load|hide|unload", description:"Toggle native live chat or control optional MPV chat replay.", parse:|a| if matches!(a,"live"|"off"|"load"|"hide"|"unload") { Ok(Command::Chat(a.into())) } else { Err("Usage: :chat live|off|load|hide|unload".into()) } },
     Spec { name:"sponsorblock", aliases:&[], usage:"sponsorblock on|off", description:"Opt in to sponsor-segment skipping for this session; sends public video IDs to SponsorBlock.", parse:|a|on_off(a,Command::SponsorBlock) },
     Spec { name:"sleep", aliases:&[], usage:"sleep <minutes>|off", description:"Stop playback after 1–1440 minutes, or cancel the timer.", parse:sleep_timer },
     Spec { name:"repeat", aliases:&[], usage:"repeat on|off", description:"Repeat the current video until disabled or a different video is opened.", parse:|a| on_off(a,Command::Repeat) },

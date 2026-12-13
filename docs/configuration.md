@@ -337,3 +337,60 @@ State transactions use nonblocking advisory locks; a separate active-transfer lo
 Use :chat load, :chat hide or :chat unload to control an installed youtube-chat.lua plugin from Yute. With a dedicated profile, chat requires [chat] mode = "script"; :chat is unavailable in private mode. The optional plugin can read a local replay sidecar or request an available remote replay. Use yute setup-mpv to install recommended scripts explicitly. Dedicated profiles do not auto-load unrelated Lua or duplicate SponsorBlock scripts; known quality/reload helpers remain available in the non-Intel profile. User-selected custom MPV profiles remain under user control.
 
 Native :sponsorblock on skips sponsor segments with an exact seek, while ordinary navigation retains fast keyframe seeks. Backward keyboard/command seeks can rearm future segments. Partial general and backend configuration tables inherit their normal defaults.
+
+### Interactive text rendering
+
+Interactive startup reuses cached terminal width measurements, or falls back to the default model without painting diagnostic glyphs into the live status row. Explicit text-probe diagnostics can still measure the terminal. The search prompt supports cursor-aware selection, editing, and clipboard paste; see Search prompt editing below.
+
+## Search prompt editing
+
+| Keys | Action |
+| --- | --- |
+| Left / Right | Move one grapheme |
+| Ctrl+Left / Ctrl+Right, Alt+Left / Alt+Right | Move by word |
+| Home / End, Ctrl+A / Ctrl+E | Move to beginning / end |
+| Ctrl+B / Ctrl+F | Move one grapheme backward / forward |
+| Shift+movement | Extend text selection |
+| Ctrl+Shift+A | Select entire query |
+| Backspace / Delete | Remove previous / next grapheme or selection |
+| Ctrl+W, Ctrl+Backspace, Alt+Backspace | Delete previous word |
+| Ctrl+Delete, Alt+D | Delete next word |
+| Ctrl+U / Ctrl+K | Delete to start / end |
+| Ctrl+C / Ctrl+X | Copy / cut selection (whole query if no selection) |
+| Ctrl+V, Shift+Insert | Paste at cursor or replace selection |
+| Up / Down, Ctrl+P / Ctrl+N | Browse matching history upward from the newest entry at the bottom; Down returns to draft |
+| Delete while browsing history | Remove selected history entry |
+| Enter / Esc | Submit / cancel |
+
+Terminal clipboard paste (usually Ctrl+Shift+V) is also supported using bracketed paste. Clipboard I/O uses the existing Wayland/X11 helpers on demand. Ctrl+C retains the normal quit action outside search. Multiline paste is flattened to one line; oversized frames are discarded, and queries are bounded to 4096 UTF-8 bytes. Unsupported encoded functional keys do not become text.
+
+### Continuous Shorts playback
+
+Opening a video explicitly tagged SHORTS starts a separate, transient session of up to 256 Shorts from the current filtered feed. Regular videos, live streams and inaccessible members-only cards are excluded; duplicate IDs are ignored. The persistent playback queue is not consumed. In the Watch video pane or MPV window, j/Down advances and k/Up returns to the previous Short. Space toggles pause; Escape ends the Shorts session. Shorts repeat by default. Settings → Playback → Shorts auto-advance enables EOF advancement independently of normal autoplay; the session stops at the end of its snapshot. Use :repeat on/off to loop the current Short. Switching to normal playback resets the Shorts mode. MPV keeps the same process for successive Shorts, with a portrait-friendly natural-aspect window on the dedicated profile (compositor tiling and custom MPV profiles may override geometry). The session does not fetch new pages after exhaustion.
+
+**Shorts preload:** Settings → Playback → Shorts preload selects 0 (off), 1, 2 (default) or 3 upcoming Shorts. Yute uses the existing finite-range transport to resolve and buffer the first 1 MiB of video and, when separate, the first 1 MiB of audio per eligible Short (up to 6 MiB of speculative media payload across three entries). It promotes a ready matching cache to the same MPV process; unavailable or unfinished preloads do not delay direct playback. Entries leaving the upcoming window are canceled and dropped. The optimization is restricted to the automatic network engine with the dedicated MPV profile, automatic audio language, ordinary video playback and non-private sessions. The implementation independently adapts the bounded media-prefix strategy described in Stream-Tube-Desktop's public Shorts preload implementation; it does not run extra video decoders.
+
+**Subtitles:** New videos start with captions off. Press C on any normal Yute route while a video is playing, or c/C in the MPV window (lowercase c in the TUI still opens comments). Existing tracks are preferred according to Subtitle language; the default and legacy auto preference select English. If no preferred loaded track is available, explicit toggle can retrieve public English manual or YouTube-generated/translated WebVTT via the existing yt-dlp helper. If English is unavailable, a supplied track may be used. No local speech recognition is performed. Private mode does not make additional public caption requests. A second press disables captions or cancels pending retrieval; loading requests are scoped to the current video. :subtitles toggle, :subtitles list and :subtitles off are also available.
+
+### MPV session controls
+
+These bindings apply only to windows launched by Yute. No global MPV configuration is changed. Use ? in MPV for the concise player key list.
+
+| Key | Action |
+| --- | --- |
+| + / = | Like or remove the confirmed existing like |
+| - | Dislike or remove the confirmed existing dislike |
+| w / W | Add to / remove from Watch Later after server membership check |
+| s | Open Add to playlist in Yute for the playing video |
+| S | Subscribe / unsubscribe using confirmed channel state |
+| a | Queue the playing video |
+| B | Save current non-live playback position as a local bookmark |
+| Alt+q | Cycle resolution, preserving playback position via existing quality command |
+| c / C | Toggle captions |
+| H | Toggle native live chat for a supported currently airing stream |
+| Alt+Right (hold) | Temporarily use at least 2× speed; release restores previous speed |
+| Ctrl+Shift+s | Copy video frame as PNG using wl-copy or xclip, if installed |
+| Ctrl+s | Native MPV window screenshot |
+| j/k / Down/Up | Next/previous Short in a Shorts session |
+
+Account operations use Yute's active account and current loaded video, refuse guest/private/local media, confirm server state before toggling, and deduplicate pending requests for the same video. OSD feedback is temporary. :chat live toggles the native live-chat overlay from the TUI; :chat off clears it. The native reader displays at most five recent messages, respects server polling intervals with bounded timeouts, and stops on disable, playback change, account change or player exit. It does not depend on the optional chat-replay script. The overlay is read-only. The script for holding speed and copying frames is created in a private temporary directory for each player session. No other player UI replacement or additional runtime package is introduced. Live recording is not enabled because MPV's native stream recording does not reliably capture external audio streams.

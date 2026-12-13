@@ -49,6 +49,9 @@ pub trait Backend: Send + Sync {
     async fn watch_later(&self) -> anyhow::Result<FeedPage>;
     async fn playlists(&self) -> anyhow::Result<FeedPage>;
     async fn playlist(&self, id: &str) -> anyhow::Result<FeedPage>;
+    async fn playlist_membership(&self, _playlist: &str, _video: &str) -> anyhow::Result<bool> {
+        anyhow::bail!("Playlist membership unavailable")
+    }
     async fn playlist_destinations(&self, _video: &str) -> anyhow::Result<FeedPage> {
         anyhow::bail!("Playlist destinations unavailable")
     }
@@ -277,6 +280,13 @@ impl Backend for BackendChain {
             .await
     }
 
+    async fn playlist_membership(&self, playlist: &str, video: &str) -> anyhow::Result<bool> {
+        self.backends
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("No backend"))?
+            .playlist_membership(playlist, video)
+            .await
+    }
     async fn playlist_destinations(&self, video: &str) -> anyhow::Result<FeedPage> {
         self.backends
             .first()

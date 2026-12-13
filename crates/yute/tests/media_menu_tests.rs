@@ -171,3 +171,27 @@ fn contextual_menu_keeps_selected_actions_visible_and_never_overwrites_its_borde
         }
     }
 }
+
+#[test]
+fn playlist_picker_has_explicit_title_in_loading_and_loaded_stages() {
+    for stage in [MenuStage::LoadingPlaylists, MenuStage::Playlists] {
+        let mut app = App::new(
+            Config::default(),
+            ratatui_image::picker::Picker::halfblocks(),
+        );
+        app.action_menu = Some(menu(stage));
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal
+            .draw(|f| yute::actions::render_menu(f, &app))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(text.contains("Add to playlist"));
+        assert!(!text.contains(" Actions "));
+    }
+}

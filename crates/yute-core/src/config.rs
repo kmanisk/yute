@@ -291,6 +291,10 @@ pub struct PlaybackConfig {
     pub stream_cache_seconds: u16,
     pub mark_watched: bool,
     pub autoplay: bool,
+    /// Shorts repeat unless explicitly configured to advance.
+    pub shorts_autoplay: bool,
+    /// Number of upcoming Shorts whose initial media bytes may be cached.
+    pub shorts_preload: u8,
 }
 
 fn default_stream_cache() -> u16 {
@@ -322,7 +326,7 @@ impl Default for PlaybackConfig {
             channel_speeds: Default::default(),
             preferred_audio_codec: "auto".into(),
             audio_language: "auto".into(),
-            subtitle_language: "auto".into(),
+            subtitle_language: "en".into(),
             use_user_mpv_config: false,
             mpris: false,
             adaptive_buffering: false,
@@ -333,6 +337,8 @@ impl Default for PlaybackConfig {
             stream_cache_seconds: default_stream_cache(),
             mark_watched: true,
             autoplay: true,
+            shorts_autoplay: false,
+            shorts_preload: 2,
         }
     }
 }

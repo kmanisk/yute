@@ -3,6 +3,14 @@ use crossterm::event::KeyEvent;
 
 #[allow(dead_code)]
 pub enum AppEvent {
+    PlayerAccountDone(
+        u64,
+        String,
+        anyhow::Result<crate::player_controls::AccountOutcome>,
+    ),
+    PlayerChatFrame(u64, String, String),
+    PlayerChatEnded(u64, String, anyhow::Result<()>),
+    CaptionReady(u64, String, anyhow::Result<String>),
     SubscribedChannels(u64, anyhow::Result<FeedPage>),
     QueuePlaylist(u64, bool, anyhow::Result<FeedPage>),
     TerminalReport(crate::terminal_input::Report),
@@ -25,6 +33,7 @@ pub enum AppEvent {
         anyhow::Result<FeedPage>,
     ),
     MutationFinished(u64, crate::actions::AccountMutation, anyhow::Result<()>),
+    WatchLaterFinished(u64, String, bool, anyhow::Result<bool>),
     ChannelLoaded(
         u64,
         String,

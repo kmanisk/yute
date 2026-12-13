@@ -58,12 +58,12 @@ fn create_mock_app() -> App {
 }
 
 #[test]
-fn q_is_unbound_by_default_but_can_be_explicitly_configured() {
+fn q_is_bound_by_default_and_can_be_explicitly_configured() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use yute::keymap::{Action, KeymapState};
     let q = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
     let mut map = KeymapState::new();
-    assert_eq!(map.handle_key(q, false), None);
+    assert_eq!(map.handle_key(q, false), Some((Action::Quit, 1)));
     let config = yute::config::KeyConfig {
         quit: "q".into(),
         ..Default::default()
@@ -185,7 +185,7 @@ fn test_capital_letter_navigation_keymaps() {
     check_key(&mut keymap, 'S', Action::ToggleSubscribe);
     check_key(&mut keymap, 'Y', Action::NavHistory);
     check_key(&mut keymap, 'P', Action::NavPlaylists);
-    check_key(&mut keymap, 'W', Action::NavWatchLater);
+    check_key(&mut keymap, 'W', Action::RemoveFromWatchLater);
     check_key(&mut keymap, 'V', Action::NavLocal);
     check_key(&mut keymap, 'Q', Action::NavQueue);
 
@@ -287,6 +287,21 @@ fn test_settings_screen_rendering_and_cycling() {
     assert!(app.config.playback.resolved_ytdl_format().contains("1440"));
     ui::settings::cycle_setting(&mut app, false);
     assert_eq!(app.config.playback.max_resolution, "1080p");
+}
+
+#[test]
+fn settings_pane_titles_share_a_row() {
+    use yute::app::Screen;
+    let mut app = create_mock_app();
+    app.set_screen(Screen::Settings);
+    app.sidebar_expanded = true;
+    let mut terminal = Terminal::new(TestBackend::new(135, 32)).unwrap();
+    terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let titles: String = (0..135).map(|x| buffer[(x, 1)].symbol()).collect();
+    for title in ["1 Navigation", "2 Groups", "3 Preferences"] {
+        assert!(titles.contains(title), "missing {title}: {titles}");
+    }
 }
 
 #[test]
@@ -433,17 +448,10 @@ fn test_confirming_quit_modal() {
     assert_eq!(app.screen, yute::app::Screen::Home);
     assert!(!app.confirming_quit);
 
-    // Pressing nav_back at root home screen must set confirming_quit to true instead of immediate quitting
     app.nav_back();
-    assert!(
-        app.confirming_quit,
-        "nav_back on root home screen must trigger confirming_quit"
-    );
-    assert!(
-        !app.should_quit,
-        "nav_back on root home screen must NOT immediately quit"
-    );
-
+    assert!(!app.confirming_quit, "Escape at Home must not quit");
+    assert!(!app.should_quit);
+    app.confirming_quit = true;
     // Rendering draw with confirming_quit = true must succeed
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -838,7 +846,9 @@ fn watch_reactions_and_comment_bindings() {
         ('n', Action::ComposeComment),
         ('r', Action::ReplyComment),
         ('x', Action::DeleteComment),
-        ('w', Action::FocusSuggestions),
+        ('W', Action::RemoveFromWatchLater),
+        ('w', Action::AddToWatchLater),
+        ('s', Action::SaveToPlaylist),
         ('[', Action::PrevChip),
         (']', Action::NextChip),
     ] {
@@ -1158,60 +1168,35 @@ fn subscriptions_strip_handles_long_names_hindi_overflow_and_visibility() {
 }
 
 #[test]
-fn help_redesign_renders_tabs_registry_and_account_header_at_target_sizes() {
-    use std::collections::BTreeSet;
+fn help_is_short_and_does_not_render_sidebar() {
     use yute::app::Screen;
     let mut app = create_mock_app();
     app.transition(Screen::Help, true);
-    app.help_tab = 1;
-    let registry = yute::keymap::binding_registry();
+    app.sidebar_expanded = true;
     let rows = yute::ui::help::rows(&app);
-    let help_pairs = rows
-        .iter()
-        .map(|row| (row.key.clone(), row.description.clone()))
-        .collect::<BTreeSet<_>>();
-    for binding in &registry {
-        assert!(
-            help_pairs.contains(&(binding.key.clone(), binding.description.to_string())),
-            "missing bound key from Help: {}",
-            binding.key
-        );
-    }
-    assert_eq!(
-        help_pairs.len(),
-        registry
+    assert!((10..=15).contains(&rows.len()));
+    for key in ["q", "gs", "w", "s", "gg"] {
+        assert!(rows
             .iter()
-            .map(|b| (b.key.clone(), b.description.to_string()))
-            .collect::<BTreeSet<_>>()
-            .len()
-    );
-
-    app.help_tab = 2;
-    assert_eq!(
-        yute::ui::help::rows(&app).len(),
-        yute::commands::REGISTRY.len()
-    );
+            .any(|r| r.key == key || r.key.split(" / ").any(|k| k == key)));
+    }
     for (w, h) in [(80, 24), (135, 32), (200, 50)] {
-        app.help_tab = 0;
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let text = buffer
+        let text = terminal
+            .backend()
+            .buffer()
             .content
             .iter()
-            .map(|cell| cell.symbol())
+            .map(|c| c.symbol())
             .collect::<String>();
-        assert!(text.contains("Context"));
-        assert!(text.contains("All keys"));
-        assert!(text.contains("Commands"));
-        assert!(text.contains("Search"));
-        assert!(
-            text.contains("Anonymous"),
-            "global account header must remain visible"
-        );
-        assert!(!text.contains("ChannelView"));
-        assert!(!text.contains("? help"));
+        assert!(!text.contains("Daily shortcuts"));
+        assert_eq!(text.matches("Help").count(), 1, "one Help heading only");
+        assert!(text.contains("Anonymous"));
         assert!(text.contains("Esc close"));
+        assert!(!text.contains("Navigation"));
+        assert!(!text.contains("All keys"));
+        assert!(app.sidebar_expanded);
     }
 }
 
@@ -1220,7 +1205,6 @@ fn help_filter_is_live_and_case_insensitive() {
     use yute::app::Screen;
     let mut app = create_mock_app();
     app.transition(Screen::Help, true);
-    app.help_tab = 1;
     app.help_filter = "queue".into();
     let rows = yute::ui::help::rows(&app);
     assert!(!rows.is_empty());

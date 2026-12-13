@@ -19,3 +19,7 @@ pub mod terminal_input;
 pub mod text_probe;
 
 pub mod transcript;
+
+pub mod shorts;
+
+pub mod player_controls;

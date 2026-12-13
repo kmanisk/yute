@@ -10,7 +10,7 @@ pub fn render_statusbar(f: &mut Frame, app: &App, area: Rect) {
         let hint = if app.help_filtering {
             "Type to filter · Enter done · Esc close"
         } else {
-            "Esc close · / filter · h/l tabs · j/k scroll"
+            "Esc close · / filter · j/k scroll · q quit"
         };
         f.render_widget(
             Paragraph::new(hint).style(app.theme.style("action_hint")),

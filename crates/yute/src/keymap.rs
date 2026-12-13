@@ -68,6 +68,8 @@ pub enum Action {
     YankTitleAndUrl,
     MarkWatched,
     AddToWatchLater,
+    RemoveFromWatchLater,
+    SaveToPlaylist,
 
     // Watch screen / mpv
     PauseResume,
@@ -121,7 +123,24 @@ pub const BINDINGS: &[(char, Action, &str)] = &[
     ('K', Action::PrevFilter, "Previous content tab"),
     ('r', Action::Refresh, "Refresh/retry"),
     ('a', Action::QueueAppend, "Add to queue"),
-    ('w', Action::AddToWatchLater, "Toggle Watch Later"),
+    ('w', Action::AddToWatchLater, "Add to Watch Later"),
+    ('W', Action::RemoveFromWatchLater, "Remove from Watch Later"),
+    ('s', Action::SaveToPlaylist, "Save to playlist"),
+    ('q', Action::Quit, "Quit confirmation"),
+    (
+        'C',
+        Action::CycleSubtitles,
+        "Toggle playing video subtitles",
+    ),
+    ('A', Action::NavAccounts, "Account (legacy alias)"),
+    ('Y', Action::NavHistory, "History (legacy alias)"),
+    ('P', Action::NavPlaylists, "Playlists (legacy alias)"),
+    ('V', Action::NavLocal, "Local (legacy alias)"),
+    ('Q', Action::NavQueue, "Queue (legacy alias)"),
+    ('O', Action::NavSettings, "Settings (legacy alias)"),
+    ('x', Action::ToggleSelect, "Toggle selection"),
+    ('i', Action::ToggleInfo, "Toggle item information"),
+    ('m', Action::MarkWatched, "Mark watched"),
     ('+', Action::LikeVideo, "Like / remove rating"),
     ('-', Action::DislikeVideo, "Dislike / remove rating"),
     ('S', Action::ToggleSubscribe, "Subscribe / unsubscribe"),
@@ -150,6 +169,7 @@ pub const G_BINDINGS: &[(char, Action, &str)] = &[
     ('a', Action::NavAccounts, "Account"),
     (',', Action::NavSettings, "Settings"),
     ('n', Action::NavWatch, "Now Playing"),
+    ('W', Action::FocusSuggestions, "Video suggestions"),
     ('c', Action::NavChannel, "Channel"),
 ];
 
@@ -161,7 +181,6 @@ pub const WATCH_BINDINGS: &[(&str, Action, &str, bool)] = &[
     ("l", Action::Right, "Next Watch section", false),
     ("d", Action::ToggleDescription, "Description", false),
     ("c", Action::ToggleComments, "Comments", false),
-    ("w", Action::FocusSuggestions, "Video suggestions", false),
     (
         "+=",
         Action::LikeVideo,
@@ -320,7 +339,7 @@ fn named_action(name: &str) -> Option<(Action, &'static str, bool)> {
         "speed-down" => (SpeedDown, "Decrease speed", true),
         "chapter-next" => (NextChapter, "Next chapter", true),
         "chapter-prev" => (PrevChapter, "Previous chapter", true),
-        "subtitles" => (CycleSubtitles, "Cycle subtitles", true),
+        "subtitles" => (CycleSubtitles, "Toggle subtitles", true),
         "fullscreen" => (ToggleFullscreen, "Fullscreen", true),
         "description" => (ToggleDescription, "Description", true),
         "chat" => (ToggleChat, "Live chat", true),
@@ -496,7 +515,7 @@ pub fn markdown_reference() -> String {
             binding.description.replace('|', r"\|"),
         ));
     }
-    out.push_str("\nHome adds one route-specific safety rule: plain `q` opens the quit confirmation when `[ui].confirm_quit = true`; text-entry modes still receive the literal character.\n");
+    out.push_str("\nOn every normal route, plain `q` opens the quit confirmation when `[ui].confirm_quit = true`; text-entry modes still receive the literal character.\n");
     out
 }
 
@@ -776,23 +795,10 @@ impl KeymapState {
             KeyCode::BackTab => Some((Action::CycleFocusBackward, 1)),
             KeyCode::Char('R') => Some((Action::HardRefresh, 1)),
             KeyCode::Char('H') => Some((Action::NavBackHistory, 1)),
-            KeyCode::Char('S') => Some((Action::NavSubs, 1)),
-            KeyCode::Char('Y') => Some((Action::NavHistory, 1)),
-            KeyCode::Char('P') => Some((Action::NavPlaylists, 1)),
-            KeyCode::Char('W') => Some((Action::NavWatchLater, 1)),
             KeyCode::Char('L') => Some((Action::NavForwardHistory, 1)),
-            KeyCode::Char('V') => Some((Action::NavLocal, 1)),
-            KeyCode::Char('Q') => Some((Action::NavQueue, 1)),
-            KeyCode::Char('O') => Some((Action::NavSettings, 1)),
             KeyCode::Esc => Some((Action::Back, 1)),
             KeyCode::Enter => Some((Action::PlayDefault, 1)),
-            KeyCode::Char('w') => Some((Action::PlayWindow, 1)),
             KeyCode::Char('o') => Some((Action::OpenBrowser, 1)),
-            KeyCode::Char('A') | KeyCode::Char('C') => Some((Action::NavAccounts, 1)),
-            KeyCode::Char('x') => Some((Action::ToggleSelect, 1)),
-            KeyCode::Char('i') => Some((Action::ToggleInfo, 1)),
-            KeyCode::Char('s') => Some((Action::ToggleSubscribe, 1)),
-            KeyCode::Char('m') => Some((Action::MarkWatched, 1)),
             _ => None,
         }
     }

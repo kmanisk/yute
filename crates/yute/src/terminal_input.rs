@@ -15,6 +15,7 @@ pub struct Report {
 pub struct Decoder {
     buffer: Vec<u8>,
     pub report: Report,
+    discarding_paste: bool,
 }
 fn mods(n: u32) -> KeyModifiers {
     let n = n.saturating_sub(1);
@@ -30,9 +31,53 @@ fn mods(n: u32) -> KeyModifiers {
     }
     m
 }
+// CSI-u and modifyOtherKeys encode key identities, not necessarily text.
+fn encoded_key(n: u32) -> Option<KeyCode> {
+    match n {
+        8 | 127 | 57347 => Some(KeyCode::Backspace),
+        13 | 57345 => Some(KeyCode::Enter),
+        27 | 57344 => Some(KeyCode::Esc),
+        9 | 57346 => Some(KeyCode::Tab),
+        57348 => Some(KeyCode::Insert),
+        57349 => Some(KeyCode::Delete),
+        57350 => Some(KeyCode::Left),
+        57351 => Some(KeyCode::Right),
+        57352 => Some(KeyCode::Up),
+        57353 => Some(KeyCode::Down),
+        57354 => Some(KeyCode::PageUp),
+        57355 => Some(KeyCode::PageDown),
+        57356 => Some(KeyCode::Home),
+        57357 => Some(KeyCode::End),
+        57364..=57398 => Some(KeyCode::F((n - 57363) as u8)),
+        57399..=57408 => char::from_u32(n - 57399 + u32::from(b'0')).map(KeyCode::Char),
+        57409 => Some(KeyCode::Char('.')),
+        57410 => Some(KeyCode::Char('/')),
+        57411 => Some(KeyCode::Char('*')),
+        57412 => Some(KeyCode::Char('-')),
+        57413 => Some(KeyCode::Char('+')),
+        57414 => Some(KeyCode::Enter),
+        57415 => Some(KeyCode::Char('=')),
+        57416 => Some(KeyCode::Char(',')),
+        57417 => Some(KeyCode::Left),
+        57418 => Some(KeyCode::Right),
+        57419 => Some(KeyCode::Up),
+        57420 => Some(KeyCode::Down),
+        57421 => Some(KeyCode::PageUp),
+        57422 => Some(KeyCode::PageDown),
+        57423 => Some(KeyCode::Home),
+        57424 => Some(KeyCode::End),
+        57425 => Some(KeyCode::Insert),
+        57426 => Some(KeyCode::Delete),
+        57344..=63743 => None,
+        n => char::from_u32(n)
+            .filter(|c| !c.is_control())
+            .map(KeyCode::Char),
+    }
+}
 impl Decoder {
     pub fn pending(&self) -> bool {
-        !self.buffer.is_empty()
+        // Escape disambiguation must not expire an in-progress paste frame.
+        !self.buffer.is_empty() && !self.discarding_paste && !self.buffer.starts_with(b"\x1b[200~")
     }
     pub fn escape(&mut self) -> Option<Event> {
         if self.buffer == [27] {
@@ -47,23 +92,41 @@ impl Decoder {
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
         self.buffer.extend_from_slice(bytes);
-        if self.buffer.len() > 16384 {
-            self.buffer.clear();
-        }
         let mut events = vec![];
         loop {
             if self.buffer.is_empty() {
                 break;
             }
+            if self.discarding_paste {
+                if let Some(end) = self.buffer.windows(6).position(|p| p == b"\x1b[201~") {
+                    self.buffer.drain(..end + 6);
+                    self.discarding_paste = false;
+                    continue;
+                }
+                let keep = self.buffer.len().saturating_sub(5);
+                self.buffer.drain(..keep);
+                break;
+            }
             if self.buffer.starts_with(b"\x1b[200~") {
                 if let Some(end) = self.buffer.windows(6).position(|p| p == b"\x1b[201~") {
                     let text = String::from_utf8_lossy(&self.buffer[6..end]).into_owned();
-                    events.push(Event::Paste(text));
+                    if end <= 65542 {
+                        events.push(Event::Paste(text));
+                    }
                     self.buffer.drain(..end + 6);
                     continue;
                 } else {
+                    if self.buffer.len() > 65542 {
+                        self.discarding_paste = true;
+                        let keep = self.buffer.len().saturating_sub(5);
+                        self.buffer.drain(..keep);
+                    }
                     break;
                 }
+            }
+            if self.buffer.len() > 131072 {
+                self.buffer.clear();
+                break;
             }
             let b = self.buffer[0];
             if b == 27 {
@@ -187,18 +250,14 @@ impl Decoder {
                         b'~' => match nums[0] {
                             1 | 7 => Some(KeyCode::Home),
                             4 | 8 => Some(KeyCode::End),
+                            2 => Some(KeyCode::Insert),
                             3 => Some(KeyCode::Delete),
+                            27 if nums.len() == 3 => encoded_key(nums[2]),
                             5 => Some(KeyCode::PageUp),
                             6 => Some(KeyCode::PageDown),
                             _ => None,
                         },
-                        b'u' => match nums[0] {
-                            13 => Some(KeyCode::Enter),
-                            27 => Some(KeyCode::Esc),
-                            9 => Some(KeyCode::Tab),
-                            127 => Some(KeyCode::Backspace),
-                            n => char::from_u32(n).map(KeyCode::Char),
-                        },
+                        b'u' => encoded_key(nums[0]),
                         _ => None,
                     };
                     if final_byte == b'n' && nums.first() == Some(&997) {
@@ -225,13 +284,19 @@ impl Decoder {
                     if final_byte == b'O' {
                         events.push(Event::FocusLost);
                     }
-                    if final_byte == b'u' && modifier.contains(KeyModifiers::SHIFT) {
+                    if final_byte == b'u'
+                        && matches!(code, Some(KeyCode::Char(_)))
+                        && modifier.contains(KeyModifiers::SHIFT)
+                    {
                         if let Some(n) = args
                             .split(';')
                             .next()
                             .and_then(|v| v.split(':').nth(1))
                             .and_then(|s| s.parse::<u32>().ok())
                             .and_then(char::from_u32)
+                            .filter(|c| {
+                                !c.is_control() && !(0xe000..=0xf8ff).contains(&(*c as u32))
+                            })
                         {
                             code = Some(KeyCode::Char(n));
                         } else if let Some(KeyCode::Char(c)) = code {
@@ -240,13 +305,22 @@ impl Decoder {
                             }
                         }
                     }
-                    if args.split(';').nth(1).is_some_and(|s| s.ends_with(":3")) {
+                    if args
+                        .split(';')
+                        .nth(1)
+                        .is_some_and(|s| s.split(':').nth(1) == Some("3"))
+                    {
                         code = None;
                     }
-                    if args.starts_with('?') {
+                    if args.starts_with('?')
+                        || nums.get(1).is_some_and(|n| n.saturating_sub(1) & 56 != 0)
+                    {
                         code = None;
                     }
                     if let Some(code) = code {
+                        // Repeat is an active key event, not a release.
+                        // Keep legacy press semantics outside search (the
+                        // decoder historically normalized repeat to press).
                         events.push(Event::Key(KeyEvent::new(
                             code,
                             if final_byte == b'Z' {
@@ -262,7 +336,11 @@ impl Decoder {
                 let next = self.buffer[1];
                 if next.is_ascii() {
                     events.push(Event::Key(KeyEvent::new(
-                        KeyCode::Char(next as char),
+                        if matches!(next, 8 | 127) {
+                            KeyCode::Backspace
+                        } else {
+                            KeyCode::Char(next as char)
+                        },
                         KeyModifiers::ALT,
                     )));
                     self.buffer.drain(..2);
@@ -449,6 +527,27 @@ mod reader_tests {
     }
 
     #[tokio::test]
+    async fn delayed_paste_is_not_expired_by_escape_timeout() {
+        let (fd, mut writer) = fixture();
+        let (out, mut rx) = channel(4);
+        let (tx, _reports) = channel(4);
+        let resize =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).unwrap();
+        let reader = tokio::spawn(async move { read_events(fd, resize, &out, &tx).await });
+        writer.write_all(b"\x1b[200~first ").unwrap();
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        writer.write_all(b"second\x1b[201~").unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(event, Event::Paste("first second".into()));
+        drop(rx);
+        reader.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn reader_stops_when_receiver_closes_without_input() {
         let (fd, _writer) = fixture();
         let (out, rx) = channel(4);
@@ -460,5 +559,63 @@ mod reader_tests {
             .await
             .unwrap()
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod input_regression {
+    use super::*;
+    #[test]
+    fn functional_and_modified_keys_are_not_text() {
+        let mut d = Decoder::default();
+        for (bytes, code, modifier) in [
+            (&b"\x1b[57350u"[..], KeyCode::Left, KeyModifiers::NONE),
+            (&b"\x1b[57351;5u"[..], KeyCode::Right, KeyModifiers::CONTROL),
+            (&b"\x1b[8u"[..], KeyCode::Backspace, KeyModifiers::NONE),
+            (
+                &b"\x1b[27;5;119~"[..],
+                KeyCode::Char('w'),
+                KeyModifiers::CONTROL,
+            ),
+            (&b"\x1b[2;2~"[..], KeyCode::Insert, KeyModifiers::SHIFT),
+            (&b"\x1b[1;5D"[..], KeyCode::Left, KeyModifiers::CONTROL),
+            (&b"\x1b\x7f"[..], KeyCode::Backspace, KeyModifiers::ALT),
+        ] {
+            assert_eq!(
+                d.feed(bytes),
+                vec![Event::Key(KeyEvent::new(code, modifier))]
+            );
+        }
+        assert!(d.feed(b"\x1b[57441u\x1b[57358u\x1b[119;5:3u").is_empty());
+    }
+    #[test]
+    fn repeated_backspace_and_arrows_are_delivered_not_releases() {
+        let mut d = Decoder::default();
+        assert_eq!(
+            d.feed(b"\x1b[127;1:2u\x1b[127;1:2u\x1b[127;1:3u\x1b[1;1:2D"),
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
+            ]
+        );
+    }
+    #[test]
+    fn bracketed_paste_fragmented_and_oversize_is_not_commands() {
+        let mut d = Decoder::default();
+        assert!(d.feed(b"\x1b[200~hello").is_empty());
+        assert_eq!(
+            d.feed(b" world\x1b[201~"),
+            vec![Event::Paste("hello world".into())]
+        );
+        assert!(d.feed(b"\x1b[200~").is_empty());
+        assert!(d.feed(&vec![b'x'; 70000]).is_empty());
+        assert_eq!(
+            d.feed(b":q\r\x1b[201~a"),
+            vec![Event::Key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::NONE
+            ))]
+        );
     }
 }
